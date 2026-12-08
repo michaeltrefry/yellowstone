@@ -1,0 +1,99 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Character.h"
+#include "InputActionValue.h"
+#include "WildernessCharacter.generated.h"
+
+class UCameraComponent;
+class UInputAction;
+class UInputMappingContext;
+
+/**
+ * First-person explorer: walk / sprint / jump / swim, plus a photo mode with
+ * zoom, autofocus depth of field, aperture control and a PNG shutter.
+ *
+ * Input assets are built in code so the project needs no Content to start.
+ */
+UCLASS()
+class WILDERNESS_API AWildernessCharacter : public ACharacter
+{
+	GENERATED_BODY()
+
+public:
+	AWildernessCharacter();
+
+	virtual void Tick(float DeltaSeconds) override;
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+	virtual void NotifyControllerChanged() override;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
+	TObjectPtr<UCameraComponent> Camera;
+
+	UPROPERTY(EditAnywhere, Category = "Movement")
+	float WalkSpeed = 300.f;
+
+	UPROPERTY(EditAnywhere, Category = "Movement")
+	float SprintSpeed = 1000.f;
+
+	UPROPERTY(EditAnywhere, Category = "Camera")
+	float DefaultFOV = 90.f;
+
+	UPROPERTY(EditAnywhere, Category = "Photo")
+	float MinPhotoFOV = 8.f;
+
+	UPROPERTY(EditAnywhere, Category = "Photo")
+	float MaxPhotoFOV = 100.f;
+
+private:
+	void EnsureInputAssets();
+
+	void Move(const FInputActionValue& Value);
+	void Look(const FInputActionValue& Value);
+	void StartSprint();
+	void StopSprint();
+	void TogglePhotoMode();
+	void Zoom(const FInputActionValue& Value);
+	void Shutter();
+	void ApertureWider();
+	void ApertureNarrower();
+	void ToggleAutofocus();
+
+	void UpdateFocus();
+	void ApplyDepthOfField();
+	void DrawOverlay() const;
+	void CapturePhoto();
+	FString PhotoDirectory() const;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInputMappingContext> Mapping;
+
+	UPROPERTY(Transient) TObjectPtr<UInputAction> MoveAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> LookAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> JumpAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> SprintAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> PhotoModeAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> ZoomAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> ShutterAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> ApertureWiderAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> ApertureNarrowerAction;
+	UPROPERTY(Transient) TObjectPtr<UInputAction> AutofocusAction;
+
+	bool bPhotoMode = false;
+	bool bAutofocus = true;
+	float TargetFOV = 90.f;
+	float FocusDistanceCm = 1000.f;
+	int32 FStopIndex = 3;
+
+	/** Frames to wait (with the overlay hidden) before the shutter fires. */
+	int32 PendingShotFrames = -1;
+	float PhotoSavedMessageUntil = 0.f;
+	FString LastPhotoPath;
+
+	/** -AutoPhoto: take one photo after a delay, then quit (smoke test). */
+	FTimerHandle AutoPhotoTimer;
+	FTimerHandle AutoQuitTimer;
+};

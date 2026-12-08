@@ -31,7 +31,9 @@ saved to `Pictures\Wilderness`.
 
 ## Rebuilding the terrain
 
-The Tetons map is generated from USGS elevation data:
+The Tetons map is generated from USGS elevation data. The generated heightmap and
+lake data are committed in `SourceData/generated`, so `build_tetons.ps1` works
+without the download; `prepare_terrain.py` is only needed to change them:
 
 ```powershell
 cd Tools
@@ -48,6 +50,11 @@ uv pip install --python .venv\Scripts\python.exe numpy scipy tifffile imagecodec
 Elevation: USGS 3D Elevation Program, 1/3 arc-second DEM tile n44w111 (public
 domain). Marketplace (Fab) assets are not redistributable and are kept out of
 this repository.
+
+## Working on it
+
+See [docs/HANDOFF.md](docs/HANDOFF.md) for the current state, test workflow,
+known traps and roadmap.
 
 ## Layout
 

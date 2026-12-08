@@ -319,7 +319,12 @@ void AWildernessCharacter::Shutter()
 
 FString AWildernessCharacter::PhotoDirectory() const
 {
-	const FString Profile = FPlatformMisc::GetEnvironmentVariable(TEXT("USERPROFILE"));
+	// Windows: %USERPROFILE%\Pictures; Mac and Linux: ~/Pictures.
+	FString Profile = FPlatformMisc::GetEnvironmentVariable(TEXT("USERPROFILE"));
+	if (Profile.IsEmpty())
+	{
+		Profile = FPlatformMisc::GetEnvironmentVariable(TEXT("HOME"));
+	}
 	if (!Profile.IsEmpty())
 	{
 		return FPaths::Combine(Profile, TEXT("Pictures"), TEXT("Wilderness"));

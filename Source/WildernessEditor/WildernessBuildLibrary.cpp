@@ -1,7 +1,12 @@
-#include "WildernessBuildLibrary.h"
+﻿#include "WildernessBuildLibrary.h"
 
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "CompGeom/PolygonTriangulation.h"
+#include "Components/StaticMeshComponent.h"
 #include "Editor.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "IndexTypes.h"
 #include "Landscape.h"
 #include "LandscapeEdit.h"
 #include "LandscapeEditLayer.h"
@@ -9,10 +14,8 @@
 #include "LandscapeProxy.h"
 #include "LandscapeSubsystem.h"
 #include "Misc/FileHelper.h"
-#include "WaterBodyComponent.h"
-#include "WaterBodyLakeActor.h"
-#include "WaterSplineComponent.h"
-#include "WaterZoneActor.h"
+#include "StaticMeshAttributes.h"
+#include "WildernessLake.h"
 #include "WorldPartition/WorldPartition.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWildernessBuild, Log, All);
@@ -154,64 +157,141 @@ double UWildernessBuildLibrary::SampleLandscapeHeight(ALandscape* Landscape, dou
 	return Result;
 }
 
-AWaterZone* UWildernessBuildLibrary::CreateWaterZone(FVector Center, FVector2D Extent)
+AWildernessLake* UWildernessBuildLibrary::CreateLakeSurface(const FString& Label, const TArray<FVector2D>& OutlineXY,
+	double SurfaceZ, UMaterialInterface* Material, const FString& PackageDir)
 {
 	UWorld* World = EditorWorld();
 	if (!World)
 	{
 		return nullptr;
 	}
-	AWaterZone* Zone = World->SpawnActor<AWaterZone>(Center, FRotator::ZeroRotator);
-	if (Zone)
-	{
-		Zone->SetZoneExtent(Extent);
-		Zone->SetActorLabel(TEXT("WaterZone"));
-	}
-	return Zone;
-}
 
-AWaterBodyLake* UWildernessBuildLibrary::CreateLake(const FString& Label, const TArray<FVector2D>& OutlineXY,
-	double SurfaceZ)
-{
-	UWorld* World = EditorWorld();
-	if (!World || OutlineXY.Num() < 3)
+	// Drop repeated points, including a closing point equal to the first: a zero-length
+	// edge breaks ear clipping.
+	TArray<FVector2D> Outline;
+	for (const FVector2D& P : OutlineXY)
 	{
+		if (Outline.Num() == 0 || !P.Equals(Outline.Last(), 1.0))
+		{
+			Outline.Add(P);
+		}
+	}
+	while (Outline.Num() > 1 && Outline.Last().Equals(Outline[0], 1.0))
+	{
+		Outline.Pop();
+	}
+	if (Outline.Num() < 3)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s: outline has fewer than 3 distinct points"), *Label);
 		return nullptr;
 	}
 
-	FVector2D Centroid = FVector2D::ZeroVector;
-	for (const FVector2D& P : OutlineXY)
+	// Mesh vertices are relative to the actor, which sits at the outline's bounds centre
+	// on the water surface.
+	const FBox2D Bounds(Outline);
+	const FVector2D Origin = Bounds.GetCenter();
+	TArray<FVector2d> Local;
+	Local.Reserve(Outline.Num());
+	for (const FVector2D& P : Outline)
 	{
-		Centroid += P;
+		Local.Add(FVector2d(P - Origin));
 	}
-	Centroid /= OutlineXY.Num();
 
-	AWaterBodyLake* Lake = World->SpawnActor<AWaterBodyLake>(FVector(Centroid, SurfaceZ), FRotator::ZeroRotator);
+	TArray<UE::Geometry::FIndex3i> Triangles;
+	PolygonTriangulation::TriangulateSimplePolygon<double>(Local, Triangles, false);
+	if (Triangles.Num() == 0)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s: could not triangulate its %d-point outline"), *Label, Outline.Num());
+		return nullptr;
+	}
+	if (Triangles.Num() != Outline.Num() - 2)
+	{
+		UE_LOG(LogWildernessBuild, Warning, TEXT("%s: %d triangles for %d points (expected %d)"),
+			*Label, Triangles.Num(), Outline.Num(), Outline.Num() - 2);
+	}
+
+	FMeshDescription Mesh;
+	FStaticMeshAttributes Attributes(Mesh);
+	Attributes.Register();
+	TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+	TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+	TVertexInstanceAttributesRef<FVector3f> Tangents = Attributes.GetVertexInstanceTangents();
+	TVertexInstanceAttributesRef<float> BinormalSigns = Attributes.GetVertexInstanceBinormalSigns();
+	TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+
+	const FPolygonGroupID Group = Mesh.CreatePolygonGroup();
+	Attributes.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Water");
+
+	TArray<FVertexID> Vertices;
+	Vertices.Reserve(Local.Num());
+	for (const FVector2d& P : Local)
+	{
+		const FVertexID V = Mesh.CreateVertex();
+		Positions[V] = FVector3f(float(P.X), float(P.Y), 0.f);
+		Vertices.Add(V);
+	}
+	for (const UE::Geometry::FIndex3i& T : Triangles)
+	{
+		int32 Index[3] = { T.A, T.B, T.C };
+		// Face up: Unreal's face normal is (P2 - P0) x (P1 - P0).
+		const FVector2d E1 = Local[Index[1]] - Local[Index[0]];
+		const FVector2d E2 = Local[Index[2]] - Local[Index[0]];
+		if (E1.X * E2.Y - E1.Y * E2.X > 0.0)
+		{
+			Swap(Index[1], Index[2]);
+		}
+		TArray<FVertexInstanceID, TFixedAllocator<3>> Corners;
+		for (const int32 I : Index)
+		{
+			const FVertexInstanceID VI = Mesh.CreateVertexInstance(Vertices[I]);
+			Normals[VI] = FVector3f::UnitZ();
+			Tangents[VI] = FVector3f::UnitX();
+			BinormalSigns[VI] = 1.f;
+			// 1 UV unit per 10 m of world, for any material that wants a texture.
+			UVs[VI] = FVector2f(float(Local[I].X / 1000.0), float(Local[I].Y / 1000.0));
+			Corners.Add(VI);
+		}
+		Mesh.CreateTriangle(Group, Corners);
+	}
+
+	const FString AssetName = FString::Printf(TEXT("SM_%s"), *Label);
+	const FString PackageName = FString::Printf(TEXT("%s/%s"), *PackageDir, *AssetName);
+	UPackage* Package = CreatePackage(*PackageName);
+	Package->FullyLoad();
+	if (FindObject<UStaticMesh>(Package, *AssetName))
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s already exists; delete it before rebuilding the lake"), *PackageName);
+		return nullptr;
+	}
+	UStaticMesh* StaticMesh = NewObject<UStaticMesh>(Package, *AssetName, RF_Public | RF_Standalone);
+	StaticMesh->GetStaticMaterials().Add(FStaticMaterial(Material, TEXT("Water"), TEXT("Water")));
+	FStaticMeshSourceModel& Source = StaticMesh->AddSourceModel();
+	Source.BuildSettings.bRecomputeNormals = false;
+	Source.BuildSettings.bRecomputeTangents = false;
+	Source.BuildSettings.bGenerateLightmapUVs = false;
+	Source.BuildSettings.bBuildReversedIndexBuffer = false;
+	// A distance field of a 10 km sheet is useless and expensive; water shouldn't occlude.
+	Source.BuildSettings.DistanceFieldResolutionScale = 0.f;
+	StaticMesh->bGenerateMeshDistanceField = false;
+	StaticMesh->CreateMeshDescription(0, MoveTemp(Mesh));
+	StaticMesh->CommitMeshDescription(0);
+	StaticMesh->Build(true);
+	StaticMesh->PostEditChange();
+	StaticMesh->MarkPackageDirty();
+	FAssetRegistryModule::AssetCreated(StaticMesh);
+
+	AWildernessLake* Lake = World->SpawnActor<AWildernessLake>(FVector(Origin, SurfaceZ), FRotator::ZeroRotator);
 	if (!Lake)
 	{
 		return nullptr;
 	}
 	Lake->SetActorLabel(Label);
+	Lake->GetSurface()->SetStaticMesh(StaticMesh);
+	Lake->GetSurface()->bAffectDistanceFieldLighting = false;
+	Lake->SetShape(Outline, SurfaceZ);
+	Lake->MarkPackageDirty();
 
-	UWaterBodyComponent* Body = Lake->GetWaterBodyComponent();
-	// The heightmap already carries a carved lake bed; don't let the water re-sculpt the terrain.
-	Body->bAffectsLandscape = false;
-
-	UWaterSplineComponent* Spline = Lake->GetWaterSpline();
-	Spline->ClearSplinePoints(false);
-	for (const FVector2D& P : OutlineXY)
-	{
-		Spline->AddSplinePoint(FVector(P, SurfaceZ), ESplineCoordinateSpace::World, false);
-	}
-	for (int32 i = 0; i < OutlineXY.Num(); ++i)
-	{
-		Spline->SetSplinePointType(i, ESplinePointType::Linear, false);
-	}
-	Spline->SetClosedLoop(true, false);
-	Spline->UpdateSpline();
-
-	FOnWaterBodyChangedParams Params;
-	Params.bShapeOrPositionChanged = true;
-	Body->UpdateAll(Params);
+	UE_LOG(LogWildernessBuild, Display, TEXT("Lake %s: %d shoreline points, %d triangles, %.2f km wide, surface %.1f m"),
+		*Label, Outline.Num(), Triangles.Num(), Bounds.GetSize().GetMax() / 100000.0, SurfaceZ / 100.0);
 	return Lake;
 }

@@ -22,7 +22,8 @@ if (-not $engineDir -or -not (Test-Path $editor)) {
 foreach ($p in @(
         "$root\Content\Maps\Tetons.umap",
         "$root\Content\__ExternalActors__\Maps\Tetons",
-        "$root\Content\__ExternalObjects__\Maps\Tetons")) {
+        "$root\Content\__ExternalObjects__\Maps\Tetons",
+        "$root\Content\Water\Lakes")) {
     if (Test-Path $p) { Remove-Item -Recurse -Force $p }
 }
 

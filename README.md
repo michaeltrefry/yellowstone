@@ -9,7 +9,7 @@ first-person photo mode.
 | Area | Approach |
 | --- | --- |
 | Terrain | Real USGS 3DEP elevation (public domain) of the Yellowstone/Teton region, converted to a 16-bit heightmap, 8–16 km across, World Partition landscape. A geyser basin is sculpted into a flat area. |
-| Water | UE Water plugin: river splines, lakes, waterfalls. |
+| Water | Lakes: shoreline meshes with a Single Layer Water material (depth colour, refraction, Lumen reflections), swimmable. Rivers and waterfalls to come. |
 | Biomes | PCG graphs place forest, meadow, rock and snow by elevation and slope. Assets from Fab / Megascans. |
 | Sky | Sky Atmosphere, volumetric clouds, Lumen; optional time-of-day. |
 | Thermal features | Layered thermal-pool material (Grand Prismatic rings), Niagara steam, mud pots, geysers on randomized schedules. |
@@ -25,7 +25,7 @@ first-person photo mode.
 
 ## Controls
 
-WASD move · mouse look · Shift sprint · Space jump · **P** photo mode
+WASD move · mouse look · Shift sprint · Space jump · walk into a lake to swim · **P** photo mode
 (wheel zoom, `[` `]` aperture, F autofocus) · left click takes a photo,
 saved to `Pictures\Wilderness`.
 

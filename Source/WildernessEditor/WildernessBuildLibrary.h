@@ -1,12 +1,11 @@
-#pragma once
+﻿#pragma once
 
 #include "CoreMinimal.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "WildernessBuildLibrary.generated.h"
 
 class ALandscape;
-class AWaterBodyLake;
-class AWaterZone;
+class AWildernessLake;
 class UMaterialInterface;
 
 /**
@@ -38,11 +37,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
 	static double SampleLandscapeHeight(ALandscape* Landscape, double X, double Y);
 
-	/** Spawn the water zone that renders every water body inside Extent (cm, full width). */
+	/**
+	 * Create a lake: a flat water surface mesh filling the closed shoreline polygon
+	 * OutlineXY (world cm) at height SurfaceZ, saved as a static mesh asset in
+	 * PackageDir, and an AWildernessLake actor that shows it.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
-	static AWaterZone* CreateWaterZone(FVector Center, FVector2D Extent);
-
-	/** Spawn a lake whose shoreline is the closed polygon OutlineXY (world cm) at SurfaceZ. */
-	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
-	static AWaterBodyLake* CreateLake(const FString& Label, const TArray<FVector2D>& OutlineXY, double SurfaceZ);
+	static AWildernessLake* CreateLakeSurface(const FString& Label, const TArray<FVector2D>& OutlineXY,
+		double SurfaceZ, UMaterialInterface* Material, const FString& PackageDir);
 };

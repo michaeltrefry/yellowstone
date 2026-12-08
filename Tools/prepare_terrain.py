@@ -144,6 +144,10 @@ def lake_outline(mask):
     contours = measure.find_contours(padded, 0.5)
     outer = max(contours, key=len) - 1  # undo padding
     simplified = measure.approximate_polygon(outer, tolerance=3.0)
+    # find_contours closes the ring by repeating the first point; Unreal's closed
+    # splines must not, or the lake surface triangulates to a fragment.
+    if len(simplified) > 1 and np.allclose(simplified[0], simplified[-1]):
+        simplified = simplified[:-1]
     return simplified  # (row, col)
 
 

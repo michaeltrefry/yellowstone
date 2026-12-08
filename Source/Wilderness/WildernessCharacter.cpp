@@ -18,6 +18,7 @@
 #include "Misc/Paths.h"
 #include "TimerManager.h"
 #include "UnrealClient.h"
+#include "WildernessMovementComponent.h"
 
 namespace
 {
@@ -53,7 +54,8 @@ namespace
 	}
 }
 
-AWildernessCharacter::AWildernessCharacter()
+AWildernessCharacter::AWildernessCharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UWildernessMovementComponent>(ACharacter::CharacterMovementComponentName))
 {
 	PrimaryActorTick.bCanEverTick = true;
 
@@ -86,9 +88,31 @@ void AWildernessCharacter::BeginPlay()
 	TargetFOV = DefaultFOV;
 	GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
 
-	// Don't fall until the terrain under the spawn point exists (it may stream in late).
-	bAwaitingGround = true;
-	GetCharacterMovement()->SetMovementMode(MOVE_None);
+	// -ViewFrom=X,Y,Z,Pitch,Yaw: hover at a fixed viewpoint (for automated photo checks).
+	FString ViewFrom;
+	TArray<FString> Parts;
+	if (FParse::Value(FCommandLine::Get(), TEXT("ViewFrom="), ViewFrom, false) &&
+		ViewFrom.ParseIntoArray(Parts, TEXT(","), true) == 5)
+	{
+		const FRotator View(FCString::Atof(*Parts[3]), FCString::Atof(*Parts[4]), 0.f);
+		// Possession copies the pawn's rotation into the control rotation, so this
+		// works whether or not the controller is attached yet.
+		SetActorLocationAndRotation(
+			FVector(FCString::Atod(*Parts[0]), FCString::Atod(*Parts[1]), FCString::Atod(*Parts[2])), View);
+		if (AController* C = GetController())
+		{
+			C->SetControlRotation(View);
+		}
+		bAwaitingGround = false;
+		// -ViewDrop: fall from there instead (e.g. into a lake, to check swimming).
+		GetCharacterMovement()->SetMovementMode(FParse::Param(FCommandLine::Get(), TEXT("ViewDrop")) ? MOVE_Falling : MOVE_Flying);
+	}
+	else
+	{
+		// Don't fall until the terrain under the spawn point exists (it may stream in late).
+		bAwaitingGround = true;
+		GetCharacterMovement()->SetMovementMode(MOVE_None);
+	}
 
 	if (GEngine && IsLocallyControlled())
 	{
@@ -310,8 +334,9 @@ void AWildernessCharacter::CapturePhoto()
 	LastPhotoPath = FPaths::Combine(Dir, FString::Printf(TEXT("Wilderness_%s.png"),
 		*FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S_%s"))));
 	FScreenshotRequest::RequestScreenshot(LastPhotoPath, false, false);
-	UE_LOG(LogTemp, Display, TEXT("Wilderness photo: %s at %s facing %s, FOV %.1f"), *LastPhotoPath,
-		*Camera->GetComponentLocation().ToString(), *Camera->GetComponentRotation().ToString(), Camera->FieldOfView);
+	UE_LOG(LogTemp, Display, TEXT("Wilderness photo: %s at %s facing %s, FOV %.1f, %s"), *LastPhotoPath,
+		*Camera->GetComponentLocation().ToString(), *Camera->GetComponentRotation().ToString(), Camera->FieldOfView,
+		*GetCharacterMovement()->GetMovementName());
 	PhotoSavedMessageUntil = GetWorld()->GetTimeSeconds() + 2.5f;
 }
 
@@ -353,6 +378,23 @@ void AWildernessCharacter::UpdateFocus()
 	// Ease focus like a real lens instead of snapping.
 	FocusDistanceCm = FMath::FInterpTo(FocusDistanceCm, Target, GetWorld()->GetDeltaSeconds(), 8.f);
 	ApplyDepthOfField();
+}
+
+void AWildernessCharacter::UpdateUnderwater()
+{
+	const UWildernessMovementComponent* Movement = Cast<UWildernessMovementComponent>(GetCharacterMovement());
+	const bool bUnder = Movement && Movement->IsEyeUnderwater(Camera->GetRelativeLocation().Z);
+	if (bUnder == bEyeUnderwater)
+	{
+		return;
+	}
+	bEyeUnderwater = bUnder;
+	// Murky green-blue with a tight vignette: the water surface isn't drawn from below.
+	FPostProcessSettings& PP = Camera->PostProcessSettings;
+	PP.bOverride_SceneColorTint = bUnder;
+	PP.SceneColorTint = FLinearColor(0.25f, 0.55f, 0.6f);
+	PP.bOverride_VignetteIntensity = bUnder;
+	PP.VignetteIntensity = 1.2f;
 }
 
 void AWildernessCharacter::ApplyDepthOfField()
@@ -406,6 +448,7 @@ void AWildernessCharacter::Tick(float DeltaSeconds)
 	}
 
 	UpdateFocus();
+	UpdateUnderwater();
 
 	if (PendingShotFrames > 0)
 	{

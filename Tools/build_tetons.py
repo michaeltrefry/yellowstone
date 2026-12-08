@@ -7,6 +7,7 @@ starts the editor on another map so this one is not loaded.
 import json
 import math
 import os
+import sys
 
 import unreal
 
@@ -15,11 +16,10 @@ MATERIAL_DIR = "/Game/Terrain"
 MATERIAL_NAME = "M_TetonTerrain"
 GRID_SIZE_COMPONENTS = 4  # streaming proxy = 4x4 components ~ 1.27 km
 
-LAKE_NAMES = {0: "JacksonLake", 1: "JennyLake", 2: "LeighLake"}
-MIN_LAKE_KM2 = 0.03
-
 PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 GENERATED = os.path.join(PROJECT, "SourceData", "generated")
+sys.path.insert(0, os.path.join(PROJECT, "Tools"))
+import wilderness_water  # noqa: E402
 
 level_editor = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
 actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
@@ -177,33 +177,6 @@ def build_sky():
     post.set_editor_property("unbound", True)
 
 
-def build_lakes(meta):
-    size_cm = meta["size_m"] * 100.0
-    unreal.WildernessBuildLibrary.create_water_zone(
-        unreal.Vector(0, 0, 0), unreal.Vector2D(size_cm, size_cm)
-    )
-    alpine = 0
-    for i, lake in enumerate(meta["lakes"]):
-        if lake["area_km2"] < MIN_LAKE_KM2:
-            continue
-        if i in LAKE_NAMES:
-            label = LAKE_NAMES[i]
-        else:
-            alpine += 1
-            label = f"Lake_{lake['elevation_m']:.0f}m_{alpine}"
-        outline = [unreal.Vector2D(x, y) for x, y in lake["outline_cm"]]
-        if unreal.WildernessBuildLibrary.create_lake(label, outline, lake["surface_z_cm"]) is None:
-            raise RuntimeError(f"could not create {label}")
-
-    # Spawning a lake auto-creates a WaterBrushManager, a landscape edit-layer brush
-    # that carves water bodies into the terrain. Our lake beds are already in the
-    # heightmap, and when the brush merges at save time it clamps the whole
-    # terrain into a narrow height band (Grand Teton saved at 711 m). Remove it.
-    brushes = [a for a in actors.get_all_level_actors() if a.get_class().get_name() == "WaterBrushManager"]
-    actors.destroy_actors(brushes)
-    unreal.log(f"Wilderness: removed {len(brushes)} water brush manager(s)")
-
-
 def place_player_start(meta):
     start = meta["landmarks"]["JennyLakeEastShore"]
     peak = meta["landmarks"]["GrandTeton"]
@@ -251,7 +224,7 @@ def main():
         raise RuntimeError("could not disable streaming")
 
     build_sky()
-    build_lakes(meta)
+    wilderness_water.build_lakes(meta)
     place_player_start(meta)
 
     if not unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True):

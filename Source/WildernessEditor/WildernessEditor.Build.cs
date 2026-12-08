@@ -16,9 +16,13 @@ public class WildernessEditor : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"UnrealEd",
+			"AssetRegistry",
 			"Landscape",
 			"Foliage",
-			"Water",
+			"GeometryCore",
+			"MeshDescription",
+			"StaticMeshDescription",
+			"Wilderness",
 		});
 	}
 }

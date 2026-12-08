@@ -21,7 +21,7 @@ class WILDERNESS_API AWildernessCharacter : public ACharacter
 	GENERATED_BODY()
 
 public:
-	AWildernessCharacter();
+	explicit AWildernessCharacter(const FObjectInitializer& ObjectInitializer);
 
 	virtual void Tick(float DeltaSeconds) override;
 
@@ -66,6 +66,7 @@ private:
 	void SettleOnGround();
 
 	void UpdateFocus();
+	void UpdateUnderwater();
 	void ApplyDepthOfField();
 	void DrawOverlay() const;
 	void CapturePhoto();
@@ -90,6 +91,8 @@ private:
 	/** Below this Z (cm) the player has fallen out of the world and is put back on the ground. */
 	UPROPERTY(EditAnywhere, Category = "Movement")
 	float FellOutOfWorldZ = -50000.f;
+
+	bool bEyeUnderwater = false;
 
 	bool bPhotoMode = false;
 	bool bAutofocus = true;

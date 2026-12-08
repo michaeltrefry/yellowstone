@@ -7,6 +7,6 @@ public class WildernessEditorTarget : TargetRules
 		Type = TargetType.Editor;
 		DefaultBuildSettings = BuildSettingsVersion.Latest;
 		IncludeOrderVersion = EngineIncludeOrderVersion.Latest;
-		ExtraModuleNames.Add("Wilderness");
+		ExtraModuleNames.AddRange(new string[] { "Wilderness", "WildernessEditor" });
 	}
 }

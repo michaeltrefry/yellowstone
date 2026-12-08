@@ -62,6 +62,9 @@ private:
 	void ApertureNarrower();
 	void ToggleAutofocus();
 
+	/** Hold the player in place until terrain with collision exists below, then set them on it. */
+	void SettleOnGround();
+
 	void UpdateFocus();
 	void ApplyDepthOfField();
 	void DrawOverlay() const;
@@ -81,6 +84,12 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UInputAction> ApertureWiderAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> ApertureNarrowerAction;
 	UPROPERTY(Transient) TObjectPtr<UInputAction> AutofocusAction;
+
+	bool bAwaitingGround = true;
+
+	/** Below this Z (cm) the player has fallen out of the world and is put back on the ground. */
+	UPROPERTY(EditAnywhere, Category = "Movement")
+	float FellOutOfWorldZ = -50000.f;
 
 	bool bPhotoMode = false;
 	bool bAutofocus = true;

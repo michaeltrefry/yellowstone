@@ -86,6 +86,10 @@ void AWildernessCharacter::BeginPlay()
 	TargetFOV = DefaultFOV;
 	GetCharacterMovement()->MaxWalkSpeed = WalkSpeed;
 
+	// Don't fall until the terrain under the spawn point exists (it may stream in late).
+	bAwaitingGround = true;
+	GetCharacterMovement()->SetMovementMode(MOVE_None);
+
 	if (GEngine && IsLocallyControlled())
 	{
 		GEngine->AddOnScreenDebugMessage(OverlayKeyHelp, 10.f, FColor::White,
@@ -306,8 +310,31 @@ void AWildernessCharacter::CapturePhoto()
 	LastPhotoPath = FPaths::Combine(Dir, FString::Printf(TEXT("Wilderness_%s.png"),
 		*FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S_%s"))));
 	FScreenshotRequest::RequestScreenshot(LastPhotoPath, false, false);
-	UE_LOG(LogTemp, Display, TEXT("Wilderness photo: %s"), *LastPhotoPath);
+	UE_LOG(LogTemp, Display, TEXT("Wilderness photo: %s at %s facing %s, FOV %.1f"), *LastPhotoPath,
+		*Camera->GetComponentLocation().ToString(), *Camera->GetComponentRotation().ToString(), Camera->FieldOfView);
 	PhotoSavedMessageUntil = GetWorld()->GetTimeSeconds() + 2.5f;
+}
+
+void AWildernessCharacter::SettleOnGround()
+{
+	const FVector Loc = GetActorLocation();
+	// Search the whole column so a player who fell below the terrain lands back on top.
+	const FVector Top(Loc.X, Loc.Y, 1000000.0);
+	const FVector Bottom(Loc.X, Loc.Y, -1000000.0);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SettleOnGround), false, this);
+	FHitResult Hit;
+	if (GetWorld()->LineTraceSingleByObjectType(Hit, Top, Bottom, FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+	{
+		const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+		SetActorLocation(Hit.ImpactPoint + FVector(0.0, 0.0, HalfHeight + 5.0), false, nullptr, ETeleportType::TeleportPhysics);
+		GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+		bAwaitingGround = false;
+		UE_LOG(LogTemp, Display, TEXT("Wilderness: settled on ground at %s"), *GetActorLocation().ToString());
+	}
+	else if (GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(OverlayKeySaved, 0.f, FColor::White, TEXT("Loading terrain..."));
+	}
 }
 
 void AWildernessCharacter::UpdateFocus()
@@ -361,6 +388,17 @@ void AWildernessCharacter::DrawOverlay() const
 void AWildernessCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	if (!bAwaitingGround && GetActorLocation().Z < FellOutOfWorldZ)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Wilderness: fell out of the world at %s"), *GetActorLocation().ToString());
+		bAwaitingGround = true;
+		GetCharacterMovement()->SetMovementMode(MOVE_None);
+	}
+	if (bAwaitingGround)
+	{
+		SettleOnGround();
+	}
 
 	if (!FMath::IsNearlyEqual(Camera->FieldOfView, TargetFOV, 0.01f))
 	{

@@ -16,6 +16,39 @@ first-person photo mode.
 | Wildlife | Birds (soaring/flocking), squirrels in trees, bison herds (graze/wander), rare bears. Models and animations from Fab; behaviour in C++. |
 | Player | First-person walk / sprint / swim. Photo mode: FOV, depth of field, exposure, hide HUD, high-res PNG capture. |
 
+## Requirements
+
+- Unreal Engine 5.8 (Epic Games Launcher)
+- Windows: Visual Studio 2022 Build Tools (MSVC) and the .NET Framework 4.8 SDK
+- Git LFS (`git lfs install`) — maps and assets are stored through LFS
+- For the terrain tools: Python 3.12 and [uv](https://docs.astral.sh/uv/)
+
+## Controls
+
+WASD move · mouse look · Shift sprint · Space jump · **P** photo mode
+(wheel zoom, `[` `]` aperture, F autofocus) · left click takes a photo,
+saved to `Pictures\Wilderness`.
+
+## Rebuilding the terrain
+
+The Tetons map is generated from USGS elevation data:
+
+```powershell
+cd Tools
+uv venv .venv --python 3.12
+uv pip install --python .venv\Scripts\python.exe numpy scipy tifffile imagecodecs pillow scikit-image
+# download USGS_13_n44w111_20250122.tif (1/3 arc-second, from the USGS National Map)
+# into SourceData\raw\, then:
+.venv\Scripts\python.exe -I prepare_terrain.py
+.\build_tetons.ps1        # ~30 min; needs a GPU (landscape edit layers merge on the GPU)
+```
+
+## Data and assets
+
+Elevation: USGS 3D Elevation Program, 1/3 arc-second DEM tile n44w111 (public
+domain). Marketplace (Fab) assets are not redistributable and are kept out of
+this repository.
+
 ## Layout
 
 - `Source/` — C++ game module (player, photo mode, wildlife, geysers)

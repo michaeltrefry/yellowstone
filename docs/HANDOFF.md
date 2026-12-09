@@ -246,8 +246,8 @@ sagebrush_flats, compared with a default run in the same session:
 | Setting | GPU time saved | Why |
 |---|---|---|
 | `r.VolumetricCloud.ViewRaySampleMaxCount=64` (default 768) | about 3 ms (19.0 vs 21.8 ms alone; 14.1 vs 16.8–18.4 ms in a later session) | Fewer ray-march steps on long rays towards the horizon. 256 and 128 saved 0 and about 1 ms. |
-| `r.VolumetricCloud.ShadowMap=0` | 2.8 ms (14.3 → 11.4 ms with the other settings) | Turns off the cloud shadow map on the sun. No cloud shadow was visible on the ground at any test view (photos differ by under 2/255 on average). Set it to 1 to bring cloud shadows back. |
-| `r.SkyLight.RealTimeReflectionCapture.VolumetricCloudResolutionDivider=2` and `...TimeSlice.SkyCloudCubeFacePerFrame=1` | about 0 ms on average; 1% low 43 → 52 fps | The real-time sky light capture traced clouds in all six cube faces on its update frames, which made the periodic slow frames. |
+| `r.VolumetricCloud.ShadowMap=0` | 2.8 ms (14.3 → 11.4 ms with the other settings) | Turns off the cloud shadow map on the sun. No cloud shadow was visible on the ground at any test view (photos differ by under 2/255 on average). Set it to 1 to bring cloud shadows back. Re-check this with foliage in place (WILD-7): moving cloud shadows may show on trees and grass where they did not on bare terrain. |
+| `r.SkyLight.RealTimeReflectionCapture.VolumetricCloudResolutionDivider=2` and `...TimeSlice.SkyCloudCubeFacePerFrame=1` | about 0 ms on average; 1% low 43 → 52 fps in a single-setting A/B run (the final tables below include all three settings) | The real-time sky light capture traced clouds in all six cube faces on its update frames, which made the periodic slow frames. |
 
 All three together: 11.4 ms against 16.8–19.1 ms for default runs (about 6–7 ms,
 sagebrush_flats 52 → 80 fps). Every view gained 26–40 fps (run 2 against run 2).

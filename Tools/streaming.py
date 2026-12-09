@@ -41,8 +41,16 @@ def load_all_actors():
     return unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_all_level_actors()
 
 
+def is_hlod(actor):
+    """A built HLOD actor (Tools/build_hlods.sh). The builder owns them, so the setup here
+    leaves them alone. load_all_actors() asks for them too, though in UE 5.8 the editor
+    does not load them."""
+    return actor.get_class().get_name() == "WorldPartitionHLOD" or (
+        hasattr(unreal, "WorldPartitionHLOD") and isinstance(actor, unreal.WorldPartitionHLOD))
+
+
 def is_nature(actor):
-    return TAG in [str(t) for t in actor.tags]
+    return not is_hlod(actor) and TAG in [str(t) for t in actor.tags]
 
 
 def hlod_use(comp):
@@ -97,11 +105,14 @@ def configure():
         raise RuntimeError("could not set the streaming grid")
     wp = unreal.EditorLevelLibrary.get_editor_world().get_world_settings().get_editor_property("world_partition")
     wp.set_editor_property("DefaultHLODLayer", None)
-    cells = relevant = 0
+    cells = relevant = hlods = 0
     for actor in actors:
-        if is_nature(actor):
+        if is_hlod(actor):
+            hlods += 1
+        elif is_nature(actor):
             cells += 1
-            lib.set_actor_spatially_loaded(actor, True)
+            if not lib.set_actor_spatially_loaded(actor, True):
+                raise RuntimeError(f"could not make {actor.get_actor_label()} stream")
             actor.set_editor_property("hlod_layer", layer)
             for comp in actor.get_components_by_class(unreal.PrimitiveComponent):
                 use = hlod_use(comp)
@@ -110,9 +121,10 @@ def configure():
                 comp.set_editor_property("hlod_batching_policy", unreal.HLODBatchingPolicy.INSTANCING
                                          if use == "instance" else unreal.HLODBatchingPolicy.NONE)
         elif actor.get_editor_property("is_spatially_loaded") and not isinstance(actor, unreal.Landscape):
-            lib.set_actor_spatially_loaded(actor, False)
+            if not lib.set_actor_spatially_loaded(actor, False):
+                raise RuntimeError(f"could not make {actor.get_actor_label()} always loaded")
     log(f"streaming on: {cells} nature cell(s) stream within {LOADING_RANGE_M} m, "
-        f"{relevant} component(s) go into their HLODs")
+        f"{relevant} component(s) go into their HLODs; {hlods} built HLOD actor(s) left as they are")
 
 
 def main():

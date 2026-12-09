@@ -308,7 +308,10 @@ reports every cell within 50 m of the spawn point loaded and activated
 (`AWildernessCharacter::IsWorldLoadedAround`, a `UWorldPartitionSubsystem::IsStreamingCompleted`
 query), then set on the ground; a `-ViewFrom` view waits the same way before it flies or
 drops. Both log `Wilderness: spawn ...` and `Wilderness: view ... ground hit Z=...`
-(`LogTemp`, Display). The collision guard (`UWildernessNatureCollision`) runs at each
+(`LogTemp`, Display). The check runs every 0.1 s. After 30 s (`-SpawnWaitTimeout=s`) it logs
+a warning, `... were not all activated after ...; falling back to the ground trace alone`,
+and sets the player on whatever ground the trace finds. To test that, give a radius past the
+loading range, which never completes: `-SpawnWaitTimeout=2 -SpawnStreamingRadius=10000000`. The collision guard (`UWildernessNatureCollision`) runs at each
 cell's BeginPlay, so also for cells that stream in later.
 
 **On a Mac.** Of the HLOD types, only *Instancing* and *Merged Mesh* build: *Approximated

@@ -211,18 +211,23 @@ bool UWildernessBuildLibrary::SetStreamingGrid(int32 CellSize, int32 LoadingRang
 	return true;
 }
 
-void UWildernessBuildLibrary::SetActorSpatiallyLoaded(AActor* Actor, bool bSpatiallyLoaded)
+bool UWildernessBuildLibrary::SetActorSpatiallyLoaded(AActor* Actor, bool bSpatiallyLoaded)
 {
-	if (Actor && Actor->GetIsSpatiallyLoaded() != bSpatiallyLoaded)
+	if (!Actor)
+	{
+		return false;
+	}
+	if (Actor->GetIsSpatiallyLoaded() != bSpatiallyLoaded)
 	{
 		if (!Actor->CanChangeIsSpatiallyLoadedFlag())
 		{
 			UE_LOG(LogWildernessBuild, Error, TEXT("%s can't change whether it is spatially loaded"), *Actor->GetActorLabel());
-			return;
+			return false;
 		}
 		Actor->Modify();
 		Actor->SetIsSpatiallyLoaded(bSpatiallyLoaded);
 	}
+	return true;
 }
 
 double UWildernessBuildLibrary::SampleLandscapeHeight(ALandscape* Landscape, double X, double Y)

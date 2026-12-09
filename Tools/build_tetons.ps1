@@ -46,9 +46,19 @@ $built = $false
 # The far forest's HLODs: built locally from the Fab meshes, never committed (WILD-7).
 # The builder renders (it bakes the HLOD textures), so no -nullrhi.
 if ($built) {
+    $hlodOk = $false
     & $editor "$root\Wilderness.uproject" /Game/Maps/Tetons -run=WorldPartitionBuilderCommandlet `
         -Builder=WorldPartitionHLODsBuilder -SetupHLODs -BuildHLODs -AllowCommandletRendering -SCCProvider=None `
         -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
-        Select-String -Pattern 'LogWorldPartitionHLODsBuilder|LogHLODBuilder|LogWorldPartitionBuilder|Error: |Fatal' |
-        ForEach-Object { $_.Line -replace '^\[[^\]]+\]\[[^\]]+\]', '' }
+        Select-String -Pattern 'LogWorldPartitionHLODsBuilder: .*####|LogHLODBuilder: (Warning|Error)|LogWorldPartitionBuilderCommandlet|LogInit: Display: (Success|Failure) - |Error: |Fatal' |
+        ForEach-Object {
+            $line = $_.Line -replace '^\[[^\]]+\]\[[^\]]+\]', ''
+            if ($line -match 'LogInit: Display: Success - ') { $hlodOk = $true }
+            $line
+        }
+    # The editor can crash during shutdown after a good build, so its success line also counts.
+    if ($LASTEXITCODE -ne 0 -and -not $hlodOk) {
+        Write-Host "HLOD build FAILED (editor exit code $LASTEXITCODE, no success line)"
+        exit 1
+    }
 }

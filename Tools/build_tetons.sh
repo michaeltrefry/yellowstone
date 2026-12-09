@@ -23,6 +23,7 @@ rm -rf "$root/Content/Maps/Tetons.umap" \
 # The editor's exit code is unreliable (it can crash during shutdown after a good
 # save): judge the build by the "Wilderness: built /Game/Maps/Tetons" line.
 log=$(mktemp)
+trap 'rm -f "$log"' EXIT
 "$editor" "$root/Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root/Tools/build_tetons.py" \
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
     grep -E 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness streaming: |LogWildernessBuild|Traceback|Error: ' |
@@ -30,6 +31,5 @@ log=$(mktemp)
 
 # The far forest's HLODs: built locally from the Fab meshes, never committed (WILD-7).
 if grep -q "Wilderness: built /Game/Maps/Tetons" "$log"; then
-    "$root/Tools/build_hlods.sh"
+    "$root/Tools/build_hlods.sh" || { echo "HLOD build FAILED" >&2; exit 1; }
 fi
-rm -f "$log"

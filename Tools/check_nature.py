@@ -97,7 +97,7 @@ def main():
     world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
     # With streaming on, the editor loads none of the nature cells by itself.
     actors = streaming.load_all_actors()
-    cells = [a for a in actors if build_nature.TAG in [str(t) for t in a.tags]]
+    cells = [a for a in actors if streaming.is_nature(a)]
     ignore = [a for a in actors if isinstance(a, (unreal.LandscapeProxy, unreal.WaterBody, unreal.WaterZone))
               or a.get_class().get_name() in ("WildernessLake",)]
     lib = unreal.WildernessBuildLibrary

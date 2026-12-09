@@ -72,6 +72,13 @@ private:
 	 */
 	bool IsWorldLoadedAround(const FVector& Location) const;
 
+	/**
+	 * IsWorldLoadedAround, until the player has waited SpawnStreamingTimeout: then log a warning and
+	 * return true, so the caller falls back to the ground trace alone (a cell that never activates
+	 * must not hold the player forever).
+	 */
+	bool IsReadyToMove(const FVector& Location);
+
 	/** Ground (Z, cm) below Location, or NAN if nothing is there yet; OutWhat names what was hit. */
 	double GroundBelow(const FVector& Location, FString& OutWhat) const;
 
@@ -105,7 +112,18 @@ private:
 	/** When the player started waiting for the world to stream in (game seconds), for the spawn log. */
 	double StreamingWaitStart = 0.0;
 
-	/** Radius (cm) around the spawn point that must have streamed in before the player falls or flies. */
+	/** While waiting, the streaming query and ground trace run only every StreamingCheckInterval s. */
+	double NextStreamingCheck = 0.0;
+	static constexpr double StreamingCheckInterval = 0.1;
+
+	/** The wait ran past SpawnStreamingTimeout (warned once per wait). */
+	bool bStreamingTimedOut = false;
+
+	/** Seconds to wait for streaming before falling back to the ground trace alone (-SpawnWaitTimeout=s). */
+	UPROPERTY(EditAnywhere, Category = "Movement")
+	float SpawnStreamingTimeout = 30.f;
+
+	/** Radius (cm) around the spawn point that must have streamed in before the player falls or flies (-SpawnStreamingRadius=cm). */
 	UPROPERTY(EditAnywhere, Category = "Movement")
 	float SpawnStreamingRadius = 5000.f;
 

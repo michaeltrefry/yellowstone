@@ -118,10 +118,14 @@ void AWildernessCharacter::BeginPlay()
 		bAwaitingGround = true;
 	}
 	// Don't fall (or fly) until the world around the spawn point has streamed in (Tick).
+	// Overrides, e.g. to test the timeout: a radius past the loading range never completes.
+	FParse::Value(FCommandLine::Get(), TEXT("SpawnWaitTimeout="), SpawnStreamingTimeout);
+	FParse::Value(FCommandLine::Get(), TEXT("SpawnStreamingRadius="), SpawnStreamingRadius);
 	GetCharacterMovement()->SetMovementMode(MOVE_None);
 	StreamingWaitStart = GetWorld()->GetTimeSeconds();
-	UE_LOG(LogTemp, Display, TEXT("Wilderness: spawn at %s (Z=%.0f); the world around it has %s streamed in"),
-		*GetActorLocation().ToString(), GetActorLocation().Z, IsWorldLoadedAround(GetActorLocation()) ? TEXT("already") : TEXT("not yet"));
+	UE_LOG(LogTemp, Display, TEXT("Wilderness: spawn at %s (Z=%.0f); streaming query for the cells within %.0f m at BeginPlay: %s; holding until it completes (timeout %.1f s)"),
+		*GetActorLocation().ToString(), GetActorLocation().Z, SpawnStreamingRadius / 100.f,
+		IsWorldLoadedAround(GetActorLocation()) ? TEXT("complete") : TEXT("incomplete"), SpawnStreamingTimeout);
 
 	if (GEngine && IsLocallyControlled())
 	{
@@ -382,6 +386,23 @@ bool AWildernessCharacter::IsWorldLoadedAround(const FVector& Location) const
 	return Streaming->IsStreamingCompleted(EWorldPartitionRuntimeCellState::Activated, {Query}, false);
 }
 
+bool AWildernessCharacter::IsReadyToMove(const FVector& Location)
+{
+	if (bStreamingTimedOut || IsWorldLoadedAround(Location))
+	{
+		return true;
+	}
+	const double Waited = GetWorld()->GetTimeSeconds() - StreamingWaitStart;
+	if (Waited < SpawnStreamingTimeout)
+	{
+		return false;
+	}
+	bStreamingTimedOut = true;
+	UE_LOG(LogTemp, Warning, TEXT("Wilderness: the cells within %.0f m of %s were not all activated after %.1f s; falling back to the ground trace alone"),
+		SpawnStreamingRadius / 100.f, *Location.ToString(), Waited);
+	return true;
+}
+
 double AWildernessCharacter::GroundBelow(const FVector& Location, FString& OutWhat) const
 {
 	// Search the whole column so a player who fell below the terrain lands back on top.
@@ -401,12 +422,13 @@ void AWildernessCharacter::SettleOnGround()
 {
 	const FVector Loc = GetActorLocation();
 	FString What;
-	const double GroundZ = IsWorldLoadedAround(Loc) ? GroundBelow(Loc, What) : NAN;
+	const double GroundZ = IsReadyToMove(Loc) ? GroundBelow(Loc, What) : NAN;
 	if (FMath::IsNaN(GroundZ))
 	{
 		if (GEngine)
 		{
-			GEngine->AddOnScreenDebugMessage(OverlayKeySaved, 0.f, FColor::White, TEXT("Loading terrain..."));
+			// Shown until the next check (StreamingCheckInterval).
+			GEngine->AddOnScreenDebugMessage(OverlayKeySaved, 0.2f, FColor::White, TEXT("Loading terrain..."));
 		}
 		return;
 	}
@@ -529,19 +551,26 @@ void AWildernessCharacter::Tick(float DeltaSeconds)
 		bAwaitingGround = true;
 		GetCharacterMovement()->SetMovementMode(MOVE_None);
 		StreamingWaitStart = GetWorld()->GetTimeSeconds();
+		NextStreamingCheck = 0.0;
+		bStreamingTimedOut = false;
 	}
-	if (bAwaitingGround)
+	const double Now = GetWorld()->GetTimeSeconds();
+	if ((bAwaitingGround || bAwaitingView) && Now >= NextStreamingCheck)
 	{
-		SettleOnGround();
-	}
-	else if (bAwaitingView && IsWorldLoadedAround(GetActorLocation()))
-	{
-		bAwaitingView = false;
-		GetCharacterMovement()->SetMovementMode(ViewMovementMode);
-		FString What;
-		const double GroundZ = GroundBelow(GetActorLocation(), What);
-		UE_LOG(LogTemp, Display, TEXT("Wilderness: view Z=%.0f, ground hit Z=%.0f (%s) after %.1f s of streaming"),
-			GetActorLocation().Z, GroundZ, *What, GetWorld()->GetTimeSeconds() - StreamingWaitStart);
+		NextStreamingCheck = Now + StreamingCheckInterval;
+		if (bAwaitingGround)
+		{
+			SettleOnGround();
+		}
+		else if (IsReadyToMove(GetActorLocation()))
+		{
+			bAwaitingView = false;
+			GetCharacterMovement()->SetMovementMode(ViewMovementMode);
+			FString What;
+			const double GroundZ = GroundBelow(GetActorLocation(), What);
+			UE_LOG(LogTemp, Display, TEXT("Wilderness: view Z=%.0f, ground hit Z=%.0f (%s) after %.1f s of streaming"),
+				GetActorLocation().Z, GroundZ, *What, Now - StreamingWaitStart);
+		}
 	}
 
 	if (!FMath::IsNearlyEqual(Camera->FieldOfView, TargetFOV, 0.01f))

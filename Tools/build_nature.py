@@ -349,7 +349,7 @@ def delete_existing():
     import streaming
     sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     # With streaming on, the editor loads none of the cells by itself.
-    old = [a for a in streaming.load_all_actors() if TAG in [str(t) for t in a.tags]]
+    old = [a for a in streaming.load_all_actors() if streaming.is_nature(a)]
     for a in old:
         sub.destroy_actor(a)
     log(f"removed {len(old)} old nature cell(s)")

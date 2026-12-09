@@ -19,6 +19,7 @@
 #include "Misc/Paths.h"
 #include "TimerManager.h"
 #include "UnrealClient.h"
+#include "WildernessGroundCoverCheck.h"
 #include "WildernessLake.h"
 #include "WildernessMovementComponent.h"
 #include "WorldPartition/WorldPartition.h"
@@ -338,6 +339,11 @@ void AWildernessCharacter::Shutter()
 		GEngine->RemoveOnScreenDebugMessage(OverlayKeyPhoto);
 		GEngine->RemoveOnScreenDebugMessage(OverlayKeyHelp);
 		GEngine->RemoveOnScreenDebugMessage(OverlayKeySaved);
+	}
+	// -GroundCoverCheck (WILD-5): check the landscape grass grown around the camera by now.
+	if (bAutoPhoto && FParse::Param(FCommandLine::Get(), TEXT("GroundCoverCheck")))
+	{
+		WildernessRunGroundCoverCheck(GetWorld(), this);
 	}
 	// Give the overlay two frames to disappear before the capture frame.
 	PendingShotFrames = 2;

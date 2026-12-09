@@ -58,7 +58,7 @@ scale[0] *= 8
 scale[1] *= 8
 landscape = lib.import_landscape_r16(os.path.join(GEN, "teton_height_small.r16"), 1017, 127, 1,
                                      unreal.Vector(*meta["location_cm"]), unreal.Vector(*scale),
-                                     unreal.load_asset("/Game/Terrain/M_TetonTerrain"), 4)
+                                     unreal.load_asset("/Game/Terrain/MI_TetonTerrain"), 4)
 lib.set_world_streaming_enabled(False)
 check_peaks(landscape, "before lakes")
 

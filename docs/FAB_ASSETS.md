@@ -18,26 +18,45 @@ The map build (`Tools/build_tetons.sh`) prints the same lines.
 | Pack | Folder | Used for |
 |---|---|---|
 | Pinus Contorta (Lodgepole Pine), paid | `Content/Pinus_Contorta` | lodgepole_pine: six trees up close, their billboards far away; engelmann_spruce too, for now (see below) |
-| Granite Formations Environment Kit, paid | `Content/GraniteFormations` | cliff_rock (20 large rocks), boulders (30 medium), scree (40 small); terrain_grass, terrain_dirt, terrain_rock (steppe grass, dry soil and rock texture sets); grass (5 clumps) |
-| Megaplant Library: Greasewood | `Content/Megaplant_Library/Shrub_Greasewood` | sagebrush (greasewood A–D; no free sagebrush model found, greasewood is the closest grey-green shrub) |
-| Birch Tree Sample (FC) | `Content/FC_BirchTreeSample` | aspen (birch 01–08, white bark), aspen_young (saplings), grass (2 clumps and clover) |
-| Light Foliage | `Content/Light_Foliage` | grass (8 clumps), wildflowers (1) |
-| Temperate Vegetation: Meadow Flowers | `Content/PN_MeadowFlowers` | wildflowers (first variant of each of 20 flowers) |
+| Granite Formations Environment Kit, paid | `Content/GraniteFormations` | cliff_rock (20 large rocks), boulders (30 medium), scree (40 small); terrain_grass, terrain_dirt, terrain_rock (steppe grass, dry soil and rock texture sets) |
+| Birch Tree Sample (FC) | `Content/FC_BirchTreeSample` | aspen (birch 01–08, white bark), aspen_young (saplings) |
+| Light Foliage | `Content/Light_Foliage` | grass (4 clumps: SM_Grass_02, 03, 06, 08), wildflowers (SM_Flowers_01), sagebrush (SM_Shrub_01, a twiggy grey shrub, and SM_Bush_03, 04, scaled to 0.45–0.9 m) |
+| Temperate Vegetation: Optimized Grass Library | `Content/PN_GrassLibrary` | grass (2 low clumps: lowGrass_04_02, 10_02) |
+| Temperate Vegetation: Meadow Flowers | `Content/PN_MeadowFlowers` | wildflowers (flowers 04, 10, 17: tall ones, 50–65 cm) |
+| Windswept Snow (Megascans surface, free) | `Content/Fab/Megascans/WindsweptSnow` | terrain_snow (see below) |
 
-Also added but not in the table yet: Temperate Vegetation: Optimized Grass Library
-(`Content/PN_GrassLibrary`, 110 grass meshes), Megaplant Library: Himalayan Cedar
-(`Content/Megaplant_Library/Tree_Himalayan_Cedar`), Pine Tree Pack (Imposter)
-(`Content/Pine_Imposter_Pack`), and the animal packs (wildlife, WILD-F2).
+Grass, wildflowers and sagebrush are landscape grass (WILD-5, `Tools/build_ground.py`), so
+their meshes must be static meshes, with few triangles and LODs: Unreal grows hundreds of
+thousands of them around the camera. The table's picks are the static, ISM-ready meshes of
+these packs (300–800 triangles for the shrubs, 70–220 for the grass clumps). Each mesh is
+one more set of draw calls, so each kind keeps to a few. There is no
+sagebrush model in the packs; SM_Shrub_01 is the closest grey-green shrub.
 
-**Why engelmann_spruce uses the lodgepole meshes (WILD-6).** The Himalayan cedars are Nanite
-*skeletal* meshes. They render as instanced skinned meshes (`UInstancedSkinnedMeshComponent`),
+**Windswept Snow.** The Megascans surface is not a pack in `Content/`: the Launcher keeps
+its download (8K JPEGs) in `FabLibrary/Windswept Snow-0bf606e0/`. `Tools/ground_cover.py
+--snow` (run by `Tools/build_ground.sh` and `Tools/build_tetons.sh`) scales it to 2K and
+packs occlusion, roughness and height into one texture like the Granite Formations sets;
+`Tools/build_ground.py` imports the three textures to `/Game/Fab/Megascans/WindsweptSnow/`.
+That folder is git-ignored and rejected by `Tools/check_fab.py` like every Fab folder. A
+machine without the download keeps the plain white snow.
+
+Also added but not in the table: Pine Tree Pack (Imposter) (`Content/Pine_Imposter_Pack`)
+and the animal packs (wildlife, WILD-F2).
+
+**Removed: Megaplant Library (WILD-5).** Greasewood (once the sagebrush) and Himalayan Cedar
+were Nanite Assembly assets, which UE 5.8 has turned off (the editor warned about them on
+every load), and their meshes are skeletal (below). Nothing uses them, and the
+`Content/Megaplant_Library` folder was deleted.
+
+**Why engelmann_spruce uses the lodgepole meshes (WILD-6).** The Himalayan cedars (Megaplant
+Library, since deleted) were Nanite *skeletal* meshes. They render as instanced skinned meshes (`UInstancedSkinnedMeshComponent`),
 but every instance costs game-thread and render-thread time each frame whether it is on
 screen or not: 532,000 spruce took about 35 ms of game thread and 20–25 ms of render thread
 a frame (CSV profile at sagebrush_flats), with no animation playing and with 16x fewer
 components. That is about 70 ns per instance, so a spruce-fir forest of them cannot reach
 60 fps. The spruce-fir stands therefore use the lodgepole pine meshes (the taller variants,
-scaled 1.0–1.45) and their billboards. The greasewood (sagebrush) meshes are skeletal too:
-WILD-5 should expect the same per-instance cost.
+scaled 1.0–1.45) and their billboards. The greasewood meshes were skeletal too, so the
+sagebrush uses static shrubs instead (WILD-5).
 
 **Materials made instanceable locally.** The Pinus_Contorta materials were saved without the
 "used with instanced static meshes" flag, so instanced they render the default material.
@@ -58,7 +77,6 @@ these paths.
 
 | Kind | What to add | Notes |
 |---|---|---|
-| terrain_snow | A free Megascans snow surface, as a texture set (2K) | None of the packs has a tileable snow texture. Until then the terrain keeps its plain white snow. |
 | engelmann_spruce | A spruce or fir pack with *static* meshes (Nanite, with billboards or imposters) | Until then the spruce-fir stands use the lodgepole meshes (see above). |
 
 The Megascans 3D downloads in the Launcher's FabLibrary folder (Granite Rock, Granite

@@ -32,11 +32,15 @@ $python = Join-Path $root 'Tools\.venv\Scripts\python.exe'
 if (-not (Test-Path $python)) { $python = 'python' }
 & $python "$root\Tools\nature_placement.py"
 if ($LASTEXITCODE -ne 0) { throw "nature_placement.py failed" }
+# The ground maps for the terrain material and its grass (WILD-5). The snow textures come
+# from the Epic Games Launcher's Fab download, which ground_cover.py finds on a Mac only.
+& $python "$root\Tools\ground_cover.py" --snow
+if ($LASTEXITCODE -ne 0) { throw "ground_cover.py failed" }
 
 $built = $false
 & $editor "$root\Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root\Tools\build_tetons.py" `
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
-    Select-String -Pattern 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness streaming: |LogWildernessBuild|Traceback|Error: ' |
+    Select-String -Pattern 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness ground: |Wilderness streaming: |LogWildernessBuild|Traceback|Error: ' |
     ForEach-Object {
         $line = $_.Line -replace '^\[[^\]]+\]\[[^\]]+\]', ''
         if ($line -match 'Wilderness: built /Game/Maps/Tetons') { $built = $true }

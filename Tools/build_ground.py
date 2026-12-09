@@ -1,0 +1,727 @@
+"""Textured ground and landscape grass for a Teton map (WILD-5).
+
+Run in the editor with the map open (build_tetons.py calls build(); Tools/build_ground.sh
+runs main() on a saved map). Tools/ground_cover.py must have written Saved/Ground first.
+
+What it makes (all in /Game/Terrain, the project's own folder):
+- T_GroundLayers, T_GroundCover: the class maps from Saved/Ground (see ground_cover.py).
+- M_TetonTerrain: the landscape material. One HLSL node (GROUND_HLSL) blends four layers,
+  grass, dirt, rock and snow, by the terrain's slope and height, the vegetation class map
+  and noise; where two meet, the texture heights decide (grass fills the low parts between
+  stones; height blend). Near the camera each layer is sampled three times with random
+  offsets on a triangle grid (stochastic tiling, so no tile repeats), farther out once at
+  a larger scale; noise at 40 m and 450 m varies the colour so wide views show no
+  pattern. Steep rock is projected from three sides (triplanar) so cliffs are not
+  stretched. Its texture parameters default to plain engine textures; the material
+  instance sets the Fab ones.
+- MI_TetonTerrain: the landscape's material: the Fab texture sets from
+  Tools/nature_assets.json (terrain_grass, terrain_dirt, terrain_rock, terrain_snow).
+  A layer whose textures this checkout lacks (a fresh clone has none) keeps the material's
+  plain engine default, which the material detects (its base colour reads black) and then
+  draws that layer in the old height-and-noise colours. With no Fab textures at all the
+  terrain looks exactly as before WILD-5.
+- Grass/LGT_Grass, LGT_Wildflowers, LGT_Sagebrush: landscape grass types with the
+  grass, wildflowers and sagebrush meshes from the table that this checkout has (none
+  in a fresh clone: no ground cover then). Unreal grows them at run time around the
+  camera from the material's grass output (ground_cover.png, thinned on rock, snow and
+  steep ground); they never collide and stop drawing at a short distance (GRASS_KINDS).
+
+The Granite Formations kit has material functions for this (MF_LS_HeightBlend2,
+MF_Landscape_TextureBombing, MF_LS_SlopeSurface, triplanar sampling). The material does
+not call them: a material that calls a function from a missing pack does not compile,
+and a fresh clone would show the default checker on the whole terrain (E3). GROUND_HLSL
+implements the same techniques itself.
+"""
+
+import math
+import os
+import sys
+
+import unreal
+
+PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
+sys.path.insert(0, os.path.join(PROJECT, "Tools"))
+import nature_assets  # noqa: E402
+
+TERRAIN_DIR = "/Game/Terrain"
+GRASS_DIR = "/Game/Terrain/Grass"
+MATERIAL_NAME = "M_TetonTerrain"
+INSTANCE_NAME = "MI_TetonTerrain"
+SAVED_GROUND = os.path.join(PROJECT, "Saved", "Ground")
+SNOW_DIR = "/Game/Fab/Megascans/WindsweptSnow"
+# The class maps' grid (ground_cover.py): origin and size of the 2048-texel textures, cm.
+GROUND_ORIGIN_CM = (-1016000.0, -1016000.0)
+GROUND_SIZE_CM = 2048 * 1000.0
+
+LAYERS = ("grass", "dirt", "rock", "snow")
+# Near tile size (m) of each layer's textures; FAR_TILE_SCALE times that past NEAR_END_M.
+TILE_M = {"grass": 2.5, "dirt": 2.5, "rock": 4.0, "snow": 4.0}
+FAR_TILE_SCALE = 6.0
+NEAR_END_M = 60.0
+NEAR_FADE_M = 20.0
+TRIPLANAR_TILE_M = 7.0
+# The Granite Formations sets are a bright desert steppe. ColourMatch (0..1) moves each
+# grass, dirt and rock texture's average colour to the old plain colour of that ground
+# (sage, soil, granite), keeping the texture's detail: texture * old colour / its mean.
+COLOUR_MATCH = 1.0
+
+# Landscape grass. density: instances per 100 m2 where the kind's cover map is 1, shared
+# by its meshes; height_m: plant height range (each mesh is scaled to it from its bounds;
+# None keeps the mesh's own size, +-20%); cull_m: (start fading, gone).
+GRASS_KINDS = {
+    "grass": dict(density=300.0, height_m=(0.35, 0.70), cull_m=(35.0, 50.0), shadow=False, align=True),
+    "wildflowers": dict(density=30.0, height_m=None, cull_m=(25.0, 35.0), shadow=False, align=True),
+    "sagebrush": dict(density=14.0, height_m=(0.45, 0.90), cull_m=(70.0, 100.0), shadow=True, align=False),
+}
+MAX_DENSITY = 1000.0  # Unreal's limit, instances per 10 m x 10 m
+
+mel = unreal.MaterialEditingLibrary
+assets = unreal.AssetToolsHelpers.get_asset_tools()
+eal = unreal.EditorAssetLibrary
+
+
+def log(msg):
+    unreal.log(f"Wilderness ground: {msg}")
+
+
+# --- textures --------------------------------------------------------------------------
+
+def import_texture(src, dest_dir, name, srgb, compression, mips=True, address=None, flip_green=False):
+    task = unreal.AssetImportTask()
+    task.set_editor_property("filename", src)
+    task.set_editor_property("destination_path", dest_dir)
+    task.set_editor_property("destination_name", name)
+    task.set_editor_property("automated", True)
+    task.set_editor_property("replace_existing", True)
+    task.set_editor_property("save", False)
+    assets.import_asset_tasks([task])
+    tex = unreal.load_asset(f"{dest_dir}/{name}")
+    if tex is None:
+        raise RuntimeError(f"could not import {src}")
+    tex.set_editor_property("srgb", srgb)
+    tex.set_editor_property("compression_settings", compression)
+    if not mips:
+        tex.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    if address is not None:
+        tex.set_editor_property("address_x", address)
+        tex.set_editor_property("address_y", address)
+    if flip_green:
+        tex.set_editor_property("flip_green_channel", True)
+    eal.save_loaded_asset(tex)
+    return tex
+
+
+def import_ground_maps():
+    """The class maps written by ground_cover.py (uncompressed: the cover must stay exactly
+    zero around lakes)."""
+    out = {}
+    for key, name, mips in (("layers", "T_GroundLayers", True), ("cover", "T_GroundCover", False)):
+        src = os.path.join(SAVED_GROUND, f"ground_{key}.png")
+        if not os.path.isfile(src):
+            raise RuntimeError(f"{src} is missing; run Tools/ground_cover.py first")
+        out[key] = import_texture(src, TERRAIN_DIR, name, False,
+                                  unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP, mips,
+                                  unreal.TextureAddress.TA_CLAMP)
+        out[key].set_editor_property("never_stream", True)
+        eal.save_loaded_asset(out[key])
+    return out
+
+
+def import_snow(table):
+    """Import the Windswept Snow set (prepared by ground_cover.py --snow) to the paths the
+    table names for terrain_snow, if it is prepared and not imported yet. Fab content:
+    /Game/Fab is git-ignored and rejected by Tools/check_fab.py."""
+    paths = table["terrain_snow"]["near"]
+    if not paths or all(eal.does_asset_exist(p) for p in paths):
+        return
+    src_dir = os.path.join(SAVED_GROUND, "snow")
+    for path in paths:
+        name = path.rsplit("/", 1)[1]
+        src = os.path.join(src_dir, name + ".png")
+        if not os.path.isfile(src):
+            log(f"{name}: not prepared (run Tools/ground_cover.py --snow); the snow keeps its plain colour")
+            return
+    for path in paths:
+        folder, name = path.rsplit("/", 1)
+        if name.endswith("_BC"):
+            import_texture(os.path.join(src_dir, name + ".png"), folder, name, True,
+                           unreal.TextureCompressionSettings.TC_DEFAULT)
+        elif name.endswith("_NRM"):
+            import_texture(os.path.join(src_dir, name + ".png"), folder, name, False,
+                           unreal.TextureCompressionSettings.TC_NORMALMAP)
+        else:
+            import_texture(os.path.join(src_dir, name + ".png"), folder, name, False,
+                           unreal.TextureCompressionSettings.TC_MASKS)
+    log(f"imported the snow textures to {paths[0].rsplit('/', 1)[0]}")
+
+
+def default_masks_texture():
+    """A black linear texture of the project's own, the default of the ORM parameters (the
+    engine has no linear black one)."""
+    path = f"{TERRAIN_DIR}/T_TerrainDefault_Masks"
+    if eal.does_asset_exist(path):
+        return unreal.load_asset(path)
+    src = os.path.join(SAVED_GROUND, "default_masks.png")
+    if not os.path.isfile(src):
+        raise RuntimeError(f"{src} is missing; run Tools/ground_cover.py first")
+    return import_texture(src, TERRAIN_DIR, "T_TerrainDefault_Masks", False,
+                          unreal.TextureCompressionSettings.TC_MASKS)
+
+
+def layer_textures(table):
+    """{layer: [BC, NRM, ORM] texture or None}: the table's terrain_* textures this
+    checkout has. A layer is used only with all three."""
+    out = {}
+    for layer in LAYERS:
+        paths = table[f"terrain_{layer}"]["near"]
+        texs = [unreal.load_asset(p) if eal.does_asset_exist(p) else None for p in paths]
+        if len(texs) == 3 and all(texs):
+            out[layer] = texs
+            log(f"terrain_{layer}: textured ({', '.join(p.rsplit('/', 1)[1] for p in paths)})")
+        else:
+            out[layer] = [None, None, None]
+            log(f"terrain_{layer}: textures missing, plain colour")
+    return out
+
+
+# --- landscape grass -------------------------------------------------------------------
+
+def mesh_size_cm(mesh):
+    box = mesh.get_bounding_box()
+    return box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z
+
+
+def build_grass_types(table):
+    """One landscape grass type per GRASS_KINDS kind, with a variety per mesh this checkout
+    has. Returns {kind: grass type}."""
+    exists = eal.does_asset_exist
+    found = nature_assets.present(table, exists)
+    out = {}
+    for kind, cfg in GRASS_KINDS.items():
+        name = "LGT_" + "".join(p.capitalize() for p in kind.split("_"))
+        path = f"{GRASS_DIR}/{name}"
+        gt = unreal.load_asset(path) if exists(path) else assets.create_asset(
+            name, GRASS_DIR, unreal.LandscapeGrassType, None)
+        meshes = [m for m in (unreal.load_asset(p) for p in found[kind]["near"]) if isinstance(m, unreal.StaticMesh)]
+        varieties = []
+        for mesh in meshes:
+            sz = mesh_size_cm(mesh)[2]
+            if cfg["height_m"]:
+                lo, hi = (h * 100.0 / max(sz, 1.0) for h in cfg["height_m"])
+            else:
+                lo, hi = 0.8, 1.2
+            density = min(cfg["density"] / len(meshes), MAX_DENSITY)
+            v = unreal.GrassVariety()
+            v.set_editor_property("grass_mesh", mesh)
+            v.set_editor_property("grass_density", unreal.PerPlatformFloat(default=density))
+            v.set_editor_property("start_cull_distance", unreal.PerPlatformInt(default=int(cfg["cull_m"][0] * 100)))
+            v.set_editor_property("end_cull_distance", unreal.PerPlatformInt(default=int(cfg["cull_m"][1] * 100)))
+            v.set_editor_property("scaling", unreal.GrassScaling.UNIFORM)
+            v.set_editor_property("scale_x", unreal.FloatInterval(min=lo, max=hi))
+            v.set_editor_property("random_rotation", True)
+            v.set_editor_property("align_to_surface", cfg["align"])
+            v.set_editor_property("use_grid", True)
+            v.set_editor_property("placement_jitter", 1.0)
+            v.set_editor_property("cast_dynamic_shadow", cfg["shadow"])
+            v.set_editor_property("cast_contact_shadow", True)
+            v.set_editor_property("receives_decals", False)
+            varieties.append(v)
+            log(f"{kind}: {mesh.get_name()} {sz / 100:.2f} m tall, scale {lo:.2f}-{hi:.2f}, "
+                f"{density:.1f} per 100 m2")
+        gt.set_editor_property("grass_varieties", varieties)
+        eal.save_loaded_asset(gt)
+        out[kind] = gt
+        if not varieties:
+            log(f"{kind}: no meshes in this checkout, no {kind} grows")
+    return out
+
+
+# --- material --------------------------------------------------------------------------
+
+# Shared by both HLSL nodes: noise, and the rock and snow weights from slope, height and the
+# class map (so the grass thins exactly where the ground turns to rock or snow).
+COMMON_HLSL = r"""
+struct F
+{
+    float hash(float2 p)
+    {
+        float3 p3 = frac(float3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return frac((p3.x + p3.y) * p3.z);
+    }
+    float2 hash2(float2 p)
+    {
+        float3 p3 = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+        p3 += dot(p3, p3.yzx + 33.33);
+        return frac((p3.xx + p3.yz) * p3.zy);
+    }
+    float vnoise(float2 x)
+    {
+        float2 i = floor(x);
+        float2 f = frac(x);
+        float2 u = f * f * (3.0 - 2.0 * f);
+        return lerp(lerp(hash(i), hash(i + float2(1, 0)), u.x),
+                    lerp(hash(i + float2(0, 1)), hash(i + float2(1, 1)), u.x), u.y);
+    }
+    float fbm(float2 x, int octaves)
+    {
+        float v = 0.0;
+        float a = 0.5;
+        for (int k = 0; k < octaves; k++)
+        {
+            v += a * vnoise(x);
+            x = x * 2.03 + 17.1;
+            a *= 0.5;
+        }
+        return v / (1.0 - a * 2.0);
+    }
+};
+F f;
+
+float3 P = WorldPos / 100.0;            // metres; Z = 0 at RefElev
+float3 Ng = normalize(N);
+float elev = P.z + RefElev;
+float flatness = saturate(Ng.z);
+float slope = 1.0 - flatness;
+float macro = f.fbm(P.xy / 450.0, 4);
+float mid = f.fbm(P.xy / 40.0, 4);
+float2 guv = (WorldPos.xy - float2(GroundOriginX, GroundOriginY)) / GroundSize;
+
+float snowLine = 3050.0 + (macro - 0.5) * 450.0;
+float treeline = 2950.0 + (macro - 0.5) * 300.0;
+float steep = saturate((slope - 0.30 + (mid - 0.5) * 0.15) / 0.12);
+float alpine = saturate((elev - treeline) / 220.0);
+"""
+
+GROUND_HLSL = COMMON_HLSL + r"""
+struct G
+{
+    float3 unpackN(float4 s)
+    {
+        float2 xy = s.xy * 2.0 - 1.0;
+        return float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
+    }
+    // Stochastic tiling: three samples at random offsets, from the corners of the
+    // triangle-grid cell uv falls in (cells two tiles wide), weighted by barycentrics.
+    void tri(float2 uv, out float2 o0, out float2 o1, out float2 o2, out float3 w)
+    {
+        float2 s = float2(uv.x - uv.y * 0.57735027, uv.y * 1.15470054) * 0.5;
+        float2 b = floor(s);
+        float2 fr = frac(s);
+        float z = 1.0 - fr.x - fr.y;
+        float2 v0, v1, v2;
+        if (z > 0.0) { w = float3(z, fr.y, fr.x); v0 = b; v1 = b + float2(0, 1); v2 = b + float2(1, 0); }
+        else { w = float3(-z, 1.0 - fr.y, 1.0 - fr.x); v0 = b + float2(1, 1); v1 = b + float2(1, 0); v2 = b + float2(0, 1); }
+        F ff;
+        o0 = ff.hash2(v0 * 1.7 + 3.1) * 7.0;
+        o1 = ff.hash2(v1 * 1.7 + 3.1) * 7.0;
+        o2 = ff.hash2(v2 * 1.7 + 3.1) * 7.0;
+        w = w * w * w;
+        w /= dot(w, 1.0);
+    }
+};
+G g;
+
+float dist = length(CamPos - WorldPos) / 100.0;
+float nearMix = saturate((NearEnd - dist) / NearFade);
+float2 dPx = ddx(P.xy);
+float2 dPy = ddy(P.xy);
+float3 dPx3 = ddx(P);
+float3 dPy3 = ddy(P);
+float micro = f.fbm(P.xy / 1.7, 3);
+// SampleGrad, not Sample: the ray-tracing hit shaders have no implicit derivatives.
+float4 cls = Layers.SampleGrad(LayersSampler, guv, dPx * 100.0 / GroundSize, dPy * 100.0 / GroundSize);
+
+// Layer weights: x grass, y dirt, z rock, w snow.
+float snowH = saturate((elev - snowLine) / 140.0);
+float snowFlat = saturate((flatness - 0.50 + (mid - 0.5) * 0.2) / 0.15);
+float snow = max(snowH, cls.g * saturate((elev - 2600.0) / 300.0)) * snowFlat;
+float rock = saturate(max(max(steep, alpine * 0.75), cls.r * (0.45 + 0.55 * mid)));
+// Soil shows through in small patches (8 m noise), more where the class map is drier.
+float patchy = f.fbm(P.xy / 8.0, 3);
+float grassy = saturate(cls.b + (patchy - 0.5) * 0.6 + (mid - 0.5) * 0.2 - cls.a);
+float4 w;
+w.z = rock * (1.0 - snow);
+w.w = snow;
+w.x = (1.0 - rock) * (1.0 - snow) * grassy;
+w.y = (1.0 - rock) * (1.0 - snow) * (1.0 - grassy);
+
+// The colours before WILD-5: the fallback for any layer without textures.
+float green = saturate((mid - 0.45) / 0.2) * saturate((2350.0 - elev) / 300.0 + 0.6);
+float3 sage = float3(0.16, 0.17, 0.11);
+float3 meadow = float3(0.07, 0.11, 0.035);
+float3 dirtCol = float3(0.15, 0.12, 0.08);
+float3 soilCol = float3(0.14, 0.125, 0.095);   // the dirt layer's colour: greyer than dirtCol
+float3 groundCol = lerp(sage, meadow, green * 0.8);
+groundCol = lerp(groundCol, dirtCol, saturate((micro - 0.62) / 0.15) * 0.5);
+groundCol *= 0.85 + 0.3 * micro;
+float3 rockCol = lerp(float3(0.12, 0.115, 0.11), float3(0.24, 0.23, 0.21), mid);
+rockCol *= 0.8 + 0.4 * micro;
+float3 snowCol = float3(0.80, 0.83, 0.88) * (0.92 + 0.08 * micro);
+// Exactly the old blend (slope and height only, no class map) when no layer has textures.
+float oldRock = saturate(max(steep, alpine * 0.75));
+float oldSnow = snowH * snowFlat;
+float3 oldCol = lerp(lerp(groundCol, rockCol, oldRock), snowCol, oldSnow);
+float oldRough = lerp(lerp(0.95, 0.85, oldRock), 0.55, oldSnow);
+
+// Each texture's average colour (its last mip), and which layers have their textures:
+// the defaults are black.
+float3 means[4];
+means[0] = GrassBC.SampleLevel(GrassBCSampler, float2(0.5, 0.5), 14).rgb;
+means[1] = DirtBC.SampleLevel(DirtBCSampler, float2(0.5, 0.5), 14).rgb;
+means[2] = RockBC.SampleLevel(RockBCSampler, float2(0.5, 0.5), 14).rgb;
+means[3] = SnowBC.SampleLevel(SnowBCSampler, float2(0.5, 0.5), 14).rgb;
+float4 has;
+[unroll]
+for (int m = 0; m < 4; m++)
+    has[m] = step(0.004, dot(means[m], 1.0));
+float anyTex = max(max(has.x, has.y), max(has.z, has.w));
+
+float3 bc[4];
+float3 nw[4];
+float4 orm[4];
+float3 fallback[4] = { groundCol, soilCol * (0.85 + 0.3 * micro), rockCol, snowCol };
+float tiles[4] = { TileGrass, TileDirt, TileRock, TileSnow };
+float match[4] = { ColourMatch, ColourMatch, ColourMatch, 0.0 };
+float4 h = 0.5;
+float triW = saturate((slope - 0.25) / 0.2);   // rock seen from the side: triplanar
+float3 tw = pow(abs(Ng), 4.0);
+tw /= dot(tw, 1.0);
+
+[unroll]
+for (int i = 0; i < 4; i++)
+{
+    bc[i] = fallback[i];
+    nw[i] = Ng;
+    orm[i] = float4(1.0, i == 3 ? 0.55 : 0.9, 0.0, 0.5);
+    if (w[i] < 0.002 || has[i] < 0.5)
+        continue;
+    float tile = tiles[i];
+    float4 sBC = 0, sN = 0, sO = 0;
+    bool tri3 = (i == 2) && triW > 0.0;
+    if (tri3)
+    {
+        // Triplanar rock (whiteout normal blend), one sample per projection.
+        float t = TriTile;
+        float3 tb = 0; float3 tn = 0; float4 to = 0;
+        [unroll]
+        for (int a = 0; a < 3; a++)
+        {
+            float wa = a == 0 ? tw.x : (a == 1 ? tw.y : tw.z);
+            if (wa < 0.02) continue;
+            float2 uv = a == 0 ? P.yz : (a == 1 ? P.xz : P.xy);
+            float2 dx = a == 0 ? dPx3.yz : (a == 1 ? dPx3.xz : dPx3.xy);
+            float2 dy = a == 0 ? dPy3.yz : (a == 1 ? dPy3.xz : dPy3.xy);
+            uv /= t; dx /= t; dy /= t;
+            float4 b4 = RockBC.SampleGrad(RockBCSampler, uv, dx, dy);
+            float3 n3 = g.unpackN(RockNRM.SampleGrad(RockNRMSampler, uv, dx, dy));
+            n3.y = -n3.y;  // green points to -V in Unreal's normal maps
+            float4 o4 = RockORM.SampleGrad(RockORMSampler, uv, dx, dy);
+            float3 nn;
+            if (a == 0) { float3 q = float3(n3.xy + Ng.yz, abs(n3.z) * Ng.x); nn = q.zxy; }
+            else if (a == 1) { float3 q = float3(n3.xy + Ng.xz, abs(n3.z) * Ng.y); nn = q.xzy; }
+            else { nn = float3(n3.xy + Ng.xy, abs(n3.z) * Ng.z); }
+            tb += b4.rgb * wa; tn += nn * wa; to += o4 * wa;
+        }
+        sBC.rgb = tb; sO = to; sN.xyz = normalize(tn);
+    }
+    if (!tri3 || triW < 1.0)
+    {
+        float4 nBC = 0, nN = 0, nO = 0, fBC = 0, fN = 0, fO = 0;
+        if (nearMix > 0.0)
+        {
+            float2 uv = P.xy / tile;
+            float2 dx = dPx / tile, dy = dPy / tile;
+            float2 o0, o1, o2; float3 bw;
+            g.tri(uv, o0, o1, o2, bw);
+            if (i == 0) {
+                nBC = GrassBC.SampleGrad(GrassBCSampler, uv + o0, dx, dy) * bw.x + GrassBC.SampleGrad(GrassBCSampler, uv + o1, dx, dy) * bw.y + GrassBC.SampleGrad(GrassBCSampler, uv + o2, dx, dy) * bw.z;
+                nN = GrassNRM.SampleGrad(GrassNRMSampler, uv + o0, dx, dy) * bw.x + GrassNRM.SampleGrad(GrassNRMSampler, uv + o1, dx, dy) * bw.y + GrassNRM.SampleGrad(GrassNRMSampler, uv + o2, dx, dy) * bw.z;
+                nO = GrassORM.SampleGrad(GrassORMSampler, uv + o0, dx, dy) * bw.x + GrassORM.SampleGrad(GrassORMSampler, uv + o1, dx, dy) * bw.y + GrassORM.SampleGrad(GrassORMSampler, uv + o2, dx, dy) * bw.z;
+            } else if (i == 1) {
+                nBC = DirtBC.SampleGrad(DirtBCSampler, uv + o0, dx, dy) * bw.x + DirtBC.SampleGrad(DirtBCSampler, uv + o1, dx, dy) * bw.y + DirtBC.SampleGrad(DirtBCSampler, uv + o2, dx, dy) * bw.z;
+                nN = DirtNRM.SampleGrad(DirtNRMSampler, uv + o0, dx, dy) * bw.x + DirtNRM.SampleGrad(DirtNRMSampler, uv + o1, dx, dy) * bw.y + DirtNRM.SampleGrad(DirtNRMSampler, uv + o2, dx, dy) * bw.z;
+                nO = DirtORM.SampleGrad(DirtORMSampler, uv + o0, dx, dy) * bw.x + DirtORM.SampleGrad(DirtORMSampler, uv + o1, dx, dy) * bw.y + DirtORM.SampleGrad(DirtORMSampler, uv + o2, dx, dy) * bw.z;
+            } else if (i == 2) {
+                nBC = RockBC.SampleGrad(RockBCSampler, uv + o0, dx, dy) * bw.x + RockBC.SampleGrad(RockBCSampler, uv + o1, dx, dy) * bw.y + RockBC.SampleGrad(RockBCSampler, uv + o2, dx, dy) * bw.z;
+                nN = RockNRM.SampleGrad(RockNRMSampler, uv + o0, dx, dy) * bw.x + RockNRM.SampleGrad(RockNRMSampler, uv + o1, dx, dy) * bw.y + RockNRM.SampleGrad(RockNRMSampler, uv + o2, dx, dy) * bw.z;
+                nO = RockORM.SampleGrad(RockORMSampler, uv + o0, dx, dy) * bw.x + RockORM.SampleGrad(RockORMSampler, uv + o1, dx, dy) * bw.y + RockORM.SampleGrad(RockORMSampler, uv + o2, dx, dy) * bw.z;
+            } else {
+                nBC = SnowBC.SampleGrad(SnowBCSampler, uv + o0, dx, dy) * bw.x + SnowBC.SampleGrad(SnowBCSampler, uv + o1, dx, dy) * bw.y + SnowBC.SampleGrad(SnowBCSampler, uv + o2, dx, dy) * bw.z;
+                nN = SnowNRM.SampleGrad(SnowNRMSampler, uv + o0, dx, dy) * bw.x + SnowNRM.SampleGrad(SnowNRMSampler, uv + o1, dx, dy) * bw.y + SnowNRM.SampleGrad(SnowNRMSampler, uv + o2, dx, dy) * bw.z;
+                nO = SnowORM.SampleGrad(SnowORMSampler, uv + o0, dx, dy) * bw.x + SnowORM.SampleGrad(SnowORMSampler, uv + o1, dx, dy) * bw.y + SnowORM.SampleGrad(SnowORMSampler, uv + o2, dx, dy) * bw.z;
+            }
+        }
+        if (nearMix < 1.0)
+        {
+            float ft = tile * FarScale;
+            float2 uv = P.xy / ft;
+            float2 dx = dPx / ft, dy = dPy / ft;
+            if (i == 0) { fBC = GrassBC.SampleGrad(GrassBCSampler, uv, dx, dy); fN = GrassNRM.SampleGrad(GrassNRMSampler, uv, dx, dy); fO = GrassORM.SampleGrad(GrassORMSampler, uv, dx, dy); }
+            else if (i == 1) { fBC = DirtBC.SampleGrad(DirtBCSampler, uv, dx, dy); fN = DirtNRM.SampleGrad(DirtNRMSampler, uv, dx, dy); fO = DirtORM.SampleGrad(DirtORMSampler, uv, dx, dy); }
+            else if (i == 2) { fBC = RockBC.SampleGrad(RockBCSampler, uv, dx, dy); fN = RockNRM.SampleGrad(RockNRMSampler, uv, dx, dy); fO = RockORM.SampleGrad(RockORMSampler, uv, dx, dy); }
+            else { fBC = SnowBC.SampleGrad(SnowBCSampler, uv, dx, dy); fN = SnowNRM.SampleGrad(SnowNRMSampler, uv, dx, dy); fO = SnowORM.SampleGrad(SnowORMSampler, uv, dx, dy); }
+        }
+        float4 tBC = lerp(fBC, nBC, nearMix);
+        float4 tO = lerp(fO, nO, nearMix);
+        float3 tn = g.unpackN(lerp(fN, nN, nearMix));
+        tn.y = -tn.y;
+        float3 topN = normalize(float3(tn.xy + Ng.xy, tn.z * Ng.z));
+        if (tri3)
+        {
+            sBC = lerp(tBC, sBC, triW); sO = lerp(tO, sO, triW); sN.xyz = normalize(lerp(topN, sN.xyz, triW));
+        }
+        else
+        {
+            sBC = tBC; sO = tO; sN.xyz = topN;
+        }
+    }
+    bc[i] = lerp(sBC.rgb, sBC.rgb * fallback[i] / max(means[i], 0.01), match[i]);
+    nw[i] = sN.xyz;
+    orm[i] = sO;
+    h[i] = sO.a;
+}
+
+// Height blend: where layers meet, the higher texture wins, over BlendDepth of height.
+float4 hb = h + w * 2.0;
+hb = lerp(-10.0, hb, step(0.002, w));
+// Farther away the texture heights are too fine to see: blend more softly, no hard patches.
+float top = max(max(hb.x, hb.y), max(hb.z, hb.w)) - BlendDepth * (1.0 + min(dist / 60.0, 5.0));
+float4 b = max(hb - top, 0.0);
+b /= max(dot(b, 1.0), 1e-4);
+
+float3 col = bc[0] * b.x + bc[1] * b.y + bc[2] * b.z + bc[3] * b.w;
+float4 o = orm[0] * b.x + orm[1] * b.y + orm[2] * b.z + orm[3] * b.w;
+float3 nrm = normalize(nw[0] * b.x + nw[1] * b.y + nw[2] * b.z + nw[3] * b.w);
+// Large-scale variation, so no repeat shows across a valley; damp ground by the river.
+col *= lerp(0.80, 1.15, macro) * lerp(0.90, 1.08, mid);
+col *= 1.0 - 0.3 * cls.a * (1.0 - b.z - b.w);
+
+col = lerp(oldCol, col, anyTex);
+float rough = lerp(oldRough, o.g, anyTex);
+AO = lerp(1.0, o.r, anyTex);
+NormalWS = normalize(lerp(Ng, nrm, anyTex));
+return float4(col, rough);
+"""
+
+COVER_HLSL = COMMON_HLSL + r"""
+float snowH = saturate((elev - snowLine) / 140.0);
+float4 cls = Layers.SampleLevel(LayersSampler, guv, 0);
+float4 cov = Cover.SampleLevel(CoverSampler, guv, 0);
+float snow = max(snowH, cls.g);
+float rock = saturate(max(max(steep, alpine * 0.75), cls.r * (0.45 + 0.55 * mid)));
+float bare = (1.0 - snow) * (1.0 - rock);
+// Patchy, like the real meadows: noise at 15 m.
+float patch = saturate(0.35 + f.fbm(P.xy / 15.0, 3));
+return float3(cov.r * bare * patch, cov.g * bare * patch * patch, cov.b * bare * (1.0 - steep));
+"""
+
+
+def texture_param(mat, name, tex, sampler_type, x, y, shared_wrap=True):
+    e = mel.create_material_expression(mat, unreal.MaterialExpressionTextureObjectParameter, x, y)
+    e.set_editor_property("parameter_name", name)
+    e.set_editor_property("texture", tex)
+    e.set_editor_property("sampler_type", sampler_type)
+    e.set_editor_property("sampler_source", unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS if shared_wrap
+                          else unreal.SamplerSourceMode.SSM_CLAMP_WORLD_GROUP_SETTINGS)
+    return e
+
+
+def scalar_param(mat, name, value, x, y):
+    e = mel.create_material_expression(mat, unreal.MaterialExpressionScalarParameter, x, y)
+    e.set_editor_property("parameter_name", name)
+    e.set_editor_property("default_value", value)
+    return e
+
+
+def custom_node(mat, desc, code, output_type, inputs, extra_outputs, x, y):
+    c = mel.create_material_expression(mat, unreal.MaterialExpressionCustom, x, y)
+    c.set_editor_property("code", code)
+    c.set_editor_property("description", desc)
+    c.set_editor_property("output_type", output_type)
+    cis = []
+    for name in inputs:
+        ci = unreal.CustomInput()
+        ci.set_editor_property("input_name", name)
+        cis.append(ci)
+    c.set_editor_property("inputs", cis)
+    outs = []
+    for name, t in extra_outputs:
+        co = unreal.CustomOutput()
+        co.set_editor_property("output_name", name)
+        co.set_editor_property("output_type", t)
+        outs.append(co)
+    c.set_editor_property("additional_outputs", outs)
+    return c
+
+
+def mask(mat, src, out_name, channels, x, y):
+    m = mel.create_material_expression(mat, unreal.MaterialExpressionComponentMask, x, y)
+    for ch in "rgba":
+        m.set_editor_property(ch, ch in channels)
+    mel.connect_material_expressions(src, out_name, m, "")
+    return m
+
+
+def build_material(ref_elev_m, ground_maps, grass_types):
+    """M_TetonTerrain with plain defaults for every Fab texture (see the module docstring)."""
+    path = f"{TERRAIN_DIR}/{MATERIAL_NAME}"
+    if eal.does_asset_exist(path):
+        mat = unreal.load_asset(path)
+        # One delete_all_material_expressions call leaves about half of them (UE 5.8).
+        for _ in range(32):
+            if mel.get_num_material_expressions(mat) == 0:
+                break
+            mel.delete_all_material_expressions(mat)
+        if mel.get_num_material_expressions(mat):
+            raise RuntimeError(f"could not clear {path}")
+    else:
+        mat = assets.create_asset(MATERIAL_NAME, TERRAIN_DIR, unreal.Material, unreal.MaterialFactoryNew())
+    mat.set_editor_property("tangent_space_normal", False)
+
+    black = unreal.load_asset("/Engine/EngineResources/Black")
+    flat = unreal.load_asset("/Engine/EngineMaterials/FlatNormal")
+    masks = default_masks_texture()
+    st = unreal.MaterialSamplerType
+    sources = {
+        "WorldPos": mel.create_material_expression(mat, unreal.MaterialExpressionWorldPosition, -1600, -400),
+        "N": mel.create_material_expression(mat, unreal.MaterialExpressionVertexNormalWS, -1600, -300),
+        "CamPos": mel.create_material_expression(mat, unreal.MaterialExpressionCameraPositionWS, -1600, -200),
+        "RefElev": scalar_param(mat, "RefElevM", ref_elev_m, -1600, -100),
+        "GroundOriginX": scalar_param(mat, "GroundOriginX", GROUND_ORIGIN_CM[0], -1600, 0),
+        "GroundOriginY": scalar_param(mat, "GroundOriginY", GROUND_ORIGIN_CM[1], -1600, 100),
+        "GroundSize": scalar_param(mat, "GroundSize", GROUND_SIZE_CM, -1600, 200),
+        "Layers": texture_param(mat, "GroundLayers", ground_maps["layers"], st.SAMPLERTYPE_LINEAR_COLOR, -1600, 300, False),
+        "Cover": texture_param(mat, "GroundCover", ground_maps["cover"], st.SAMPLERTYPE_LINEAR_COLOR, -1600, 400, False),
+        "NearEnd": scalar_param(mat, "NearEndM", NEAR_END_M, -1600, 500),
+        "NearFade": scalar_param(mat, "NearFadeM", NEAR_FADE_M, -1600, 600),
+        "FarScale": scalar_param(mat, "FarTileScale", FAR_TILE_SCALE, -1600, 700),
+        "TriTile": scalar_param(mat, "TriplanarTileM", TRIPLANAR_TILE_M, -1600, 800),
+        "BlendDepth": scalar_param(mat, "HeightBlendDepth", 0.25, -1600, 900),
+        "ColourMatch": scalar_param(mat, "ColourMatch", COLOUR_MATCH, -1800, 900),
+    }
+    y = 1000
+    for layer in LAYERS:
+        cap = layer.capitalize()
+        sources[f"Tile{cap}"] = scalar_param(mat, f"{cap}TileM", TILE_M[layer], -1600, y)
+        sources[f"{cap}BC"] = texture_param(mat, f"{cap}_BC", black, st.SAMPLERTYPE_COLOR, -1600, y + 100)
+        sources[f"{cap}NRM"] = texture_param(mat, f"{cap}_NRM", flat, st.SAMPLERTYPE_NORMAL, -1600, y + 200)
+        sources[f"{cap}ORM"] = texture_param(mat, f"{cap}_ORM", masks, st.SAMPLERTYPE_MASKS, -1600, y + 300)
+        y += 400
+
+    ground_inputs = ["WorldPos", "N", "CamPos", "RefElev", "GroundOriginX", "GroundOriginY", "GroundSize", "Layers",
+                     "NearEnd", "NearFade", "FarScale", "TriTile", "BlendDepth", "ColourMatch"]
+    for layer in LAYERS:
+        cap = layer.capitalize()
+        ground_inputs += [f"Tile{cap}", f"{cap}BC", f"{cap}NRM", f"{cap}ORM"]
+    ground = custom_node(mat, "TetonGround", GROUND_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, ground_inputs,
+                         [("NormalWS", unreal.CustomMaterialOutputType.CMOT_FLOAT3),
+                          ("AO", unreal.CustomMaterialOutputType.CMOT_FLOAT1)], -900, 0)
+    for name in ground_inputs:
+        mel.connect_material_expressions(sources[name], "", ground, name)
+    mel.connect_material_property(mask(mat, ground, "", "rgb", -500, 0), "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(mask(mat, ground, "", "a", -500, 150), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.connect_material_property(ground, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
+    mel.connect_material_property(ground, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+
+    cover_inputs = ["WorldPos", "N", "RefElev", "GroundOriginX", "GroundOriginY", "GroundSize", "Layers", "Cover"]
+    cover = custom_node(mat, "TetonGroundCover", COVER_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, cover_inputs,
+                        [], -900, 900)
+    for name in cover_inputs:
+        mel.connect_material_expressions(sources[name], "", cover, name)
+    out = mel.create_material_expression(mat, unreal.MaterialExpressionLandscapeGrassOutput, -300, 900)
+    gins = []
+    for kind in GRASS_KINDS:
+        gi = unreal.GrassInput()
+        gi.set_editor_property("name", kind)
+        gi.set_editor_property("grass_type", grass_types[kind])
+        gins.append(gi)
+    out.set_editor_property("grass_types", gins)
+    for i, kind in enumerate(GRASS_KINDS):
+        mel.connect_material_expressions(mask(mat, cover, "", "rgb"[i], -500, 900 + 120 * i), "", out, kind)
+
+    mel.recompile_material(mat)
+    stats = mel.get_statistics(mat)
+    log(f"{MATERIAL_NAME}: {stats.num_pixel_shader_instructions} pixel shader instructions, "
+        f"{stats.num_samplers} samplers")
+    if stats.num_pixel_shader_instructions <= 0:
+        raise RuntimeError(f"{MATERIAL_NAME} did not compile; see LogMaterial / LogShaderCompilers above")
+    eal.save_loaded_asset(mat)
+    return mat
+
+
+def build_instance(mat, textures):
+    """MI_TetonTerrain: M_TetonTerrain with the Fab texture sets this checkout has."""
+    path = f"{TERRAIN_DIR}/{INSTANCE_NAME}"
+    if eal.does_asset_exist(path):
+        mi = unreal.load_asset(path)
+    else:
+        mi = assets.create_asset(INSTANCE_NAME, TERRAIN_DIR, unreal.MaterialInstanceConstant,
+                                 unreal.MaterialInstanceConstantFactoryNew())
+    mi.set_editor_property("parent", mat)
+    mel.clear_all_material_instance_parameters(mi)
+    for layer, texs in textures.items():
+        if not all(texs):
+            continue
+        cap = layer.capitalize()
+        for suffix, tex in zip(("BC", "NRM", "ORM"), texs):
+            mel.set_material_instance_texture_parameter_value(mi, f"{cap}_{suffix}", tex)
+    mel.update_material_instance(mi)
+    eal.save_loaded_asset(mi)
+    return mi
+
+
+def assign(material):
+    """Give every landscape in the open map the material."""
+    sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    landscapes = [a for a in sub.get_all_level_actors() if isinstance(a, unreal.Landscape)]
+    if not landscapes:
+        raise RuntimeError("no landscape in the open map")
+    for ls in landscapes:
+        ls.set_editor_property("landscape_material", material)
+    proxies = [a for a in sub.get_all_level_actors() if isinstance(a, unreal.LandscapeProxy)]
+    log(f"landscape material {material.get_name()} on {len(landscapes)} landscape(s), {len(proxies)} proxies")
+
+
+def build(ref_elev_m, assign_to_map=True):
+    """Everything in the module docstring; returns the material instance."""
+    unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()
+    table = nature_assets.load()
+    import_snow(table)
+    maps = import_ground_maps()
+    textures = layer_textures(table)
+    grass = build_grass_types(table)
+    mat = build_material(ref_elev_m, maps, grass)
+    mi = build_instance(mat, textures)
+    if assign_to_map:
+        assign(mi)
+    return mi
+
+
+def main():
+    """Rebuild the ground of the saved map GROUND_MAP (default the Tetons) and save it."""
+    import json
+    sys.path.insert(0, os.path.join(PROJECT, "Tools"))
+    import build_nature
+    map_path = os.environ.get("GROUND_MAP", "/Game/Maps/Tetons")
+    with open(os.path.join(PROJECT, "SourceData", "generated", "teton_terrain.json")) as fh:
+        meta = json.load(fh)
+    if not unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).load_level(map_path):
+        raise RuntimeError(f"could not open {map_path}")
+    build(meta["ref_elev_m"])
+    if not build_nature.save_own_packages():
+        raise RuntimeError("save failed")
+    # A test map outside our folders (/Game/Test): save its own packages too.
+    utils = unreal.EditorLoadingAndSavingUtils
+    roots = (map_path, "/Game/__ExternalActors__" + map_path[len("/Game"):] + "/",
+             "/Game/__ExternalObjects__" + map_path[len("/Game"):] + "/")
+    rest = [p for p in list(utils.get_dirty_map_packages()) + list(utils.get_dirty_content_packages())
+            if p.get_name().startswith(roots)]
+    if rest and not utils.save_packages(rest, True):
+        raise RuntimeError("save failed")
+    log(f"saved {map_path}")
+
+
+if __name__ == "__main__":
+    main()
+    unreal.WildernessBuildLibrary.quit_editor_now()

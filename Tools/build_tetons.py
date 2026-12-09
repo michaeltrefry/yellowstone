@@ -12,133 +12,18 @@ import sys
 import unreal
 
 MAP_PATH = "/Game/Maps/Tetons"
-MATERIAL_DIR = "/Game/Terrain"
-MATERIAL_NAME = "M_TetonTerrain"
 GRID_SIZE_COMPONENTS = 4  # streaming proxy = 4x4 components ~ 1.27 km
 
 PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 GENERATED = os.path.join(PROJECT, "SourceData", "generated")
 sys.path.insert(0, os.path.join(PROJECT, "Tools"))
+import build_ground  # noqa: E402
 import build_nature  # noqa: E402
 import streaming  # noqa: E402
 import wilderness_plugin_water  # noqa: E402
 
 level_editor = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
 actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-mel = unreal.MaterialEditingLibrary
-
-# Height/slope-driven terrain colour. Returns float4(base colour, roughness).
-TERRAIN_HLSL = r"""
-struct F
-{
-    float hash(float2 p)
-    {
-        float3 p3 = frac(float3(p.xyx) * 0.1031);
-        p3 += dot(p3, p3.yzx + 33.33);
-        return frac((p3.x + p3.y) * p3.z);
-    }
-    float vnoise(float2 x)
-    {
-        float2 i = floor(x);
-        float2 f = frac(x);
-        float2 u = f * f * (3.0 - 2.0 * f);
-        return lerp(lerp(hash(i), hash(i + float2(1, 0)), u.x),
-                    lerp(hash(i + float2(0, 1)), hash(i + float2(1, 1)), u.x), u.y);
-    }
-    float fbm(float2 x, int octaves)
-    {
-        float v = 0.0;
-        float a = 0.5;
-        for (int k = 0; k < octaves; k++)
-        {
-            v += a * vnoise(x);
-            x = x * 2.03 + 17.1;
-            a *= 0.5;
-        }
-        return v / (1.0 - a * 2.0);  // normalise the octave sum to 0..1
-    }
-};
-F f;
-
-float3 P = WorldPos / 100.0;            // metres; Z = 0 at 2000 m elevation
-float elev = P.z + RefElev;
-float flatness = saturate(N.z);
-float slope = 1.0 - flatness;
-
-float macro = f.fbm(P.xy / 450.0, 4);
-float mid = f.fbm(P.xy / 40.0, 4);
-float micro = f.fbm(P.xy / 1.7, 3);
-
-float snowLine = 3050.0 + (macro - 0.5) * 450.0;
-float snow = saturate((elev - snowLine) / 140.0) * saturate((flatness - 0.50 + (mid - 0.5) * 0.2) / 0.15);
-
-float treeline = 2950.0 + (macro - 0.5) * 300.0;
-float steep = saturate((slope - 0.30 + (mid - 0.5) * 0.15) / 0.12);
-float alpine = saturate((elev - treeline) / 220.0);
-float rock = saturate(max(steep, alpine * 0.75));
-
-float green = saturate((mid - 0.45) / 0.2) * saturate((2350.0 - elev) / 300.0 + 0.6);
-float3 sage = float3(0.16, 0.17, 0.11);
-float3 meadow = float3(0.07, 0.11, 0.035);
-float3 dirt = float3(0.15, 0.12, 0.08);
-float3 ground = lerp(sage, meadow, green * 0.8);
-ground = lerp(ground, dirt, saturate((micro - 0.62) / 0.15) * 0.5);
-ground *= 0.85 + 0.3 * micro;
-
-float3 rockCol = lerp(float3(0.12, 0.115, 0.11), float3(0.24, 0.23, 0.21), mid);
-rockCol *= 0.8 + 0.4 * micro;
-float3 snowCol = float3(0.80, 0.83, 0.88) * (0.92 + 0.08 * micro);
-
-float3 c = lerp(ground, rockCol, rock);
-c = lerp(c, snowCol, snow);
-float rough = lerp(lerp(0.95, 0.85, rock), 0.55, snow);
-return float4(c, rough);
-"""
-
-
-def build_material(ref_elev_m):
-    asset_path = f"{MATERIAL_DIR}/{MATERIAL_NAME}"
-    if unreal.EditorAssetLibrary.does_asset_exist(asset_path):
-        mat = unreal.load_asset(asset_path)
-        mel.delete_all_material_expressions(mat)
-    else:
-        mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
-            MATERIAL_NAME, MATERIAL_DIR, unreal.Material, unreal.MaterialFactoryNew()
-        )
-
-    world_pos = mel.create_material_expression(mat, unreal.MaterialExpressionWorldPosition, -900, 0)
-    normal = mel.create_material_expression(mat, unreal.MaterialExpressionVertexNormalWS, -900, 200)
-    ref = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -900, 350)
-    ref.set_editor_property("r", ref_elev_m)
-
-    custom = mel.create_material_expression(mat, unreal.MaterialExpressionCustom, -500, 0)
-    custom.set_editor_property("code", TERRAIN_HLSL)
-    custom.set_editor_property("description", "TetonTerrain")
-    custom.set_editor_property("output_type", unreal.CustomMaterialOutputType.CMOT_FLOAT4)
-    inputs = []
-    for name in ("WorldPos", "N", "RefElev"):
-        ci = unreal.CustomInput()
-        ci.set_editor_property("input_name", name)
-        inputs.append(ci)
-    custom.set_editor_property("inputs", inputs)
-    mel.connect_material_expressions(world_pos, "", custom, "WorldPos")
-    mel.connect_material_expressions(normal, "", custom, "N")
-    mel.connect_material_expressions(ref, "", custom, "RefElev")
-
-    rgb = mel.create_material_expression(mat, unreal.MaterialExpressionComponentMask, -200, 0)
-    for ch, on in (("r", True), ("g", True), ("b", True), ("a", False)):
-        rgb.set_editor_property(ch, on)
-    alpha = mel.create_material_expression(mat, unreal.MaterialExpressionComponentMask, -200, 150)
-    for ch, on in (("r", False), ("g", False), ("b", False), ("a", True)):
-        alpha.set_editor_property(ch, on)
-    mel.connect_material_expressions(custom, "", rgb, "")
-    mel.connect_material_expressions(custom, "", alpha, "")
-    mel.connect_material_property(rgb, "", unreal.MaterialProperty.MP_BASE_COLOR)
-    mel.connect_material_property(alpha, "", unreal.MaterialProperty.MP_ROUGHNESS)
-
-    mel.recompile_material(mat)
-    unreal.EditorAssetLibrary.save_loaded_asset(mat)
-    return mat
 
 
 def spawn(cls, location=(0, 0, 0), rotation=(0, 0, 0), label=None):
@@ -209,7 +94,8 @@ def main():
     if not level_editor.new_level(MAP_PATH, True):
         raise RuntimeError(f"could not create {MAP_PATH}")
 
-    material = build_material(meta["ref_elev_m"])
+    # The textured ground and its grass (WILD-5); Tools/ground_cover.py wrote its maps.
+    material = build_ground.build(meta["ref_elev_m"], assign_to_map=False)
 
     landscape = unreal.WildernessBuildLibrary.import_landscape_r16(
         os.path.join(GENERATED, meta["heightmap"]),

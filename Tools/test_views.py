@@ -1,6 +1,7 @@
 """The five fixed test views of the Tetons map, as -ViewFrom=X,Y,Z,Pitch,Yaw arguments.
 
-Each view stands EYE_CM above the ground and looks at a target, so the views follow
+Each view puts the character's capsule centre EYE_CM above the ground (the camera
+sits 70 cm higher, so the eye is about 2.4 m up) and looks at a target, so the views follow
 the terrain if the heightmap changes. Used by view_check.sh; run directly to print
 them. Needs numpy (system python3 or Tools/.venv).
 

@@ -6,8 +6,10 @@
 # MacBook screen, so Unreal would shrink it) with vsync and the frame cap off, waits WARMUP seconds,
 # averages the frame rate over MEASURE seconds, then takes the photo. Close other
 # Unreal processes first: they share the GPU and lower the numbers.
-# Results: a table on stdout and in Saved/ViewCheck/<time>.txt; photos in ~/Pictures/Wilderness.
-set -e
+# Results: a table on stdout and in Saved/ViewCheck/<time>.txt, each view's game log
+# beside it; photos in ~/Pictures/Wilderness. Exits non-zero if any view gave no fps or
+# no photo, or if the view name is unknown.
+set -e -o pipefail
 root=${0:A:h:h}
 engine=${UE_ROOT:-"/Users/Shared/Epic Games/UE_5.8"}
 editor="$engine/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"
@@ -19,24 +21,31 @@ measure=${MEASURE:-10}
 
 mkdir -p "$root/Saved/ViewCheck"
 report="$root/Saved/ViewCheck/$(date +%Y%m%d_%H%M%S).txt"
-log=$(mktemp -t view_check)
+views=$("$python" "$root/Tools/test_views.py")
+if [[ -n $1 ]] && ! grep -q "^$1 " <<< "$views"; then
+    echo "unknown view '$1'; views are: $(cut -d' ' -f1 <<< "$views" | tr '\n' ' ')" >&2
+    exit 2
+fi
+pgrep -q UnrealEditor && echo "warning: another Unreal process is running; it lowers the numbers" >&2
+failed=0
 printf "%-18s %8s %8s %9s  %s\n" view avg_fps 1%_low worst_ms photo | tee "$report"
-"$python" "$root/Tools/test_views.py" | while read -r name view; do
+while read -r name view; do
     [[ -n $1 && $1 != $name ]] && continue
+    log="$report.$name.log"
     "$editor" "$root/Wilderness.uproject" /Game/Maps/Tetons -game -RenderOffscreen -ResX=1920 -ResY=1080 \
         "-ViewFrom=$view" -AutoPhoto "-AutoPhotoDelay=$warmup" "-MeasureFps=$measure" \
         '-ExecCmds=r.SetRes 1920x1080w,r.VSync 0,t.MaxFPS 0' -unattended -stdout > "$log" 2>&1 || true
     fps=$(grep -o 'Wilderness fps: .*' "$log" | tail -1)
     photo=$(grep -o 'Wilderness photo: [^ ]*' "$log" | tail -1 | cut -d' ' -f3)
-    if [[ -z $fps ]]; then
-        cp "$log" "$report.$name.log"
-        printf "%-18s %8s %8s %9s  %s\n" "$name" - - - "no fps line (log: $report.$name.log)" | tee -a "$report"
+    if [[ -z $fps || -z $photo || ! -f $photo ]]; then
+        failed=1
+        printf "%-18s %8s %8s %9s  %s\n" "$name" - - - "no fps line or no photo (log: $log)" | tee -a "$report"
         continue
     fi
     avg=$(sed -E 's/.*average ([0-9.]+).*/\1/' <<< "$fps")
     low=$(sed -E 's/.*1% low ([0-9.]+).*/\1/' <<< "$fps")
     worst=$(sed -E 's/.*worst frame ([0-9.]+) ms.*/\1/' <<< "$fps")
     printf "%-18s %8s %8s %9s  %s\n" "$name" "$avg" "$low" "$worst" "$photo" | tee -a "$report"
-done
-rm -f "$log"
+done <<< "$views"
 echo "report: $report"
+exit $failed

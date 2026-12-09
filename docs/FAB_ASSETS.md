@@ -13,38 +13,34 @@ To see which kinds this checkout has, run the editor check (about 30 s):
 
 The map build (`Tools/build_tetons.sh`) prints the same lines.
 
-## In use (free packs, added from the Epic Games Launcher)
+## In use (added from the Epic Games Launcher or the Fab window)
 
 | Pack | Folder | Used for |
 |---|---|---|
-| Birch Tree Sample (FC) | `Content/FC_BirchTreeSample` | aspen: birch trees 01–08 (white bark, stands in for aspen); aspen_young: saplings and seedling; grass: two grass clumps and clover |
-| Megaplant Library, Himalayan Cedar | `Content/Megaplant_Library` | lodgepole_pine (cedar A–D) and engelmann_spruce (cedar E–H) up close. Nanite skeletal meshes. A cedar is broader than a lodgepole; WILD-6 may scale it narrower |
-| Pine Imposter Pack | `Content/Pine_Imposter_Pack` | distant conifers: imposters 1–5 for lodgepole, 6–10 for spruce (flat cards, only for far away) |
+| Pinus Contorta (Lodgepole Pine), paid | `Content/Pinus_Contorta` | lodgepole_pine: six trees up close, their billboards far away |
+| Granite Formations Environment Kit, paid | `Content/GraniteFormations` | cliff_rock (20 large rocks), boulders (30 medium), scree (40 small); terrain_grass, terrain_dirt, terrain_rock (steppe grass, dry soil and rock texture sets); grass (5 clumps) |
+| Megaplant Library: Himalayan Cedar | `Content/Megaplant_Library/Tree_Himalayan_Cedar` | engelmann_spruce up close (cedar A–H, Nanite skeletal meshes) |
+| Megaplant Library: Greasewood | `Content/Megaplant_Library/Shrub_Greasewood` | sagebrush (greasewood A–D; no free sagebrush model found, greasewood is the closest grey-green shrub) |
+| Pine Tree Pack (Imposter) | `Content/Pine_Imposter_Pack` | engelmann_spruce far away (flat cards) |
+| Birch Tree Sample (FC) | `Content/FC_BirchTreeSample` | aspen (birch 01–08, white bark), aspen_young (saplings), grass (2 clumps and clover) |
+| Light Foliage | `Content/Light_Foliage` | grass (8 clumps), wildflowers (1) |
+| Temperate Vegetation: Meadow Flowers | `Content/PN_MeadowFlowers` | wildflowers (first variant of each of 20 flowers) |
 
-These folders sit at the top of `Content/` because the Launcher put them there. They
-are git-ignored (see *Keeping Fab content out of git* in HANDOFF); leave them where
-they are, since the table names these paths.
+Also added but not in the table yet: Temperate Vegetation: Optimized Grass Library
+(`Content/PN_GrassLibrary`, 110 grass meshes), and the animal packs (wildlife, WILD-F2).
 
-## Still to add (all free Megascans, from the Fab window in the editor)
+The Launcher puts packs at the top of `Content/` and keeps its own copy of every
+download in `~/Library/Application Support/com.epicgames.eglv2/FabLibrary/`. Unreal
+uses only the copy in `Content/`. These folders are git-ignored (see *Keeping Fab
+content out of git* in HANDOFF); leave them where they are, since the table names
+these paths.
 
-Open the editor, Window → Fab, search each name, then Add to project. After the
-import, put the asset's path in the kind's `near` list in `Tools/nature_assets.json`.
+## Still to add
 
-| Kind | Fab listing to add | Notes |
+| Kind | What to add | Notes |
 |---|---|---|
-| wildflowers | Goldenrods | Yellow late-summer flowers in the meadows |
-| sagebrush | Megaplants Greasewood | No free sagebrush model found; greasewood is the closest grey-green desert shrub |
-| boulders | Granite Rock | Teton peaks are granite and gneiss |
-| scree | Granite Rock (the small pieces), Tundra Rocky Ground | Loose rock on steep slopes below cliffs |
-| cliff_rock | Granite Cliff, Massive Tundra Rock Formation | Large rock faces on the peaks |
-| terrain_grass | Tundra Grass | Ground surface for meadows and flats |
-| terrain_dirt | Stony Soil, Rocky Forest Floor | Forest floor and bare ground |
-| terrain_rock | Tundra Rocky Ground | Rock surface on steep slopes |
-| terrain_snow | Snow Embankment | Snowfields on the peaks |
+| terrain_snow | A free Megascans snow surface, as a texture set (2K) | None of the packs has a tileable snow texture. Until then the terrain keeps its plain white snow. |
 
-Optional: Dried Grass and Grass Clumps (more grass variety on the sagebrush flats),
-and Megaplants Norway Spruce (closer to Engelmann spruce than the cedar; put it in
-`engelmann_spruce`).
-
-The listing names come from a Fab search on 2026-12-08. If one is gone, any
-free Megascans asset of the same kind works: only its path goes in the table.
+The Megascans 3D downloads in the Launcher's FabLibrary folder (Granite Rock, Granite
+Cliff, Goldenrods, Snow Embankment and others) are not imported and not needed: the
+packs above cover those kinds.

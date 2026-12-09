@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Rebuild only the forests and rocks (WILD-6) of a map, keeping its terrain, sky and lakes:
+# Rebuild only the forests and rocks (WILD-6) of a map, keeping its terrain, sky and lakes, and
+# set up its streaming (Tools/streaming.py); then rebuild the HLODs with Tools/build_hlods.sh:
 #   Tools/build_nature.sh                        the Tetons map
 #   NATURE_MAP=/Game/Test/WaterPluginTest Tools/build_nature.sh   the 1/8-scale test map
 #   NATURE_REGION=xmin,xmax,ymin,ymax (cm)       only that part of the map (quick tests)
@@ -21,5 +22,5 @@ export NATURE_MAP=${NATURE_MAP:-/Game/Maps/Tetons}
 # Judge the run by the "Wilderness nature: saved" line; the editor's exit code is unreliable.
 "$editor" "$root/Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root/Tools/build_nature.py" \
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
-    grep -E 'LogPython: Error|Wilderness nature: |LogWildernessBuild|Traceback|Error: |^\s+File ' |
+    grep -E 'LogPython: Error|Wilderness (nature|streaming): |LogWildernessBuild|Traceback|Error: |^\s+File ' |
     sed -E 's/^\[[^]]+\]\[[^]]+\]//' || true

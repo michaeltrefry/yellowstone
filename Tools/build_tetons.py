@@ -20,6 +20,7 @@ PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 GENERATED = os.path.join(PROJECT, "SourceData", "generated")
 sys.path.insert(0, os.path.join(PROJECT, "Tools"))
 import build_nature  # noqa: E402
+import streaming  # noqa: E402
 import wilderness_plugin_water  # noqa: E402
 
 level_editor = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
@@ -221,16 +222,14 @@ def main():
     landscape.set_actor_label("Tetons")
     verify_heights(landscape, meta)
 
-    # The whole 20 km terrain stays loaded so distant peaks are always visible and
-    # the ground exists under the spawn point (~260 MB of heightmap). Streaming
-    # comes back, with long ranges and HLODs, when foliage is added.
-    if not unreal.WildernessBuildLibrary.set_world_streaming_enabled(False):
-        raise RuntimeError("could not disable streaming")
-
     build_sky()
     wilderness_plugin_water.build_lakes(meta)
     place_player_start(meta)
     build_nature.build(landscape, meshes=nature_meshes)
+    # Only the nature cells stream; the terrain (~260 MB of heightmap), lakes and sky stay
+    # loaded. The HLODs of the far forest are built afterwards (build_tetons.sh runs
+    # Tools/build_hlods.sh).
+    streaming.configure()
 
     # Our folders only: the nature meshes and materials are loaded from Fab packs, which
     # must never be resaved.

@@ -24,6 +24,9 @@
 #include "WaterSplineComponent.h"
 #include "WildernessLake.h"
 #include "WorldPartition/WorldPartition.h"
+#include "WorldPartition/HLOD/HLODLayer.h"
+#include "WorldPartition/RuntimeHashSet/RuntimePartition.h"
+#include "WorldPartition/RuntimeHashSet/WorldPartitionRuntimeHashSet.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWildernessBuild, Log, All);
 
@@ -140,6 +143,90 @@ bool UWildernessBuildLibrary::SetWorldStreamingEnabled(bool bEnabled)
 	WorldPartition->SetEnableStreaming(bEnabled);
 	World->GetWorldSettings()->MarkPackageDirty();
 	UE_LOG(LogWildernessBuild, Display, TEXT("World Partition streaming %s"), bEnabled ? TEXT("enabled") : TEXT("disabled"));
+	return true;
+}
+
+namespace
+{
+	/** Set a reflected uint32 property (one C++ code here cannot reach directly). */
+	bool SetUInt32Property(UObject* Object, FName Name, uint32 Value)
+	{
+		FUInt32Property* Property = FindFProperty<FUInt32Property>(Object->GetClass(), Name);
+		if (!Property)
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("%s has no uint32 property %s"), *Object->GetClass()->GetName(), *Name.ToString());
+			return false;
+		}
+		Property->SetPropertyValue_InContainer(Object, Value);
+		return true;
+	}
+}
+
+bool UWildernessBuildLibrary::SetStreamingGrid(int32 CellSize, int32 LoadingRange, const TArray<UHLODLayer*>& HLODLayers,
+	const TArray<int32>& HLODCellSizes, const TArray<int32>& HLODLoadingRanges)
+{
+	UWorld* World = EditorWorld();
+	UWorldPartition* WorldPartition = World ? World->GetWorldPartition() : nullptr;
+	UWorldPartitionRuntimeHashSet* Hash = WorldPartition ? Cast<UWorldPartitionRuntimeHashSet>(WorldPartition->RuntimeHash) : nullptr;
+	if (!Hash || HLODLayers.Num() != HLODCellSizes.Num() || HLODLayers.Num() != HLODLoadingRanges.Num())
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("SetStreamingGrid: no runtime hash set, or the HLOD arrays differ in length"));
+		return false;
+	}
+	// RuntimePartitions is private to the hash; the editor's details panel edits it by reflection too.
+	FArrayProperty* PartitionsProperty = FindFProperty<FArrayProperty>(Hash->GetClass(), TEXT("RuntimePartitions"));
+	TArray<FRuntimePartitionDesc>* Partitions = PartitionsProperty ? PartitionsProperty->ContainerPtrToValuePtr<TArray<FRuntimePartitionDesc>>(Hash) : nullptr;
+	if (!Partitions || Partitions->Num() != 1 || !(*Partitions)[0].MainLayer)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("SetStreamingGrid: expected one runtime partition with a main layer"));
+		return false;
+	}
+	Hash->Modify();
+	FRuntimePartitionDesc& Main = (*Partitions)[0];
+	Main.MainLayer->Modify();
+	if (!SetUInt32Property(Main.MainLayer, TEXT("CellSize"), CellSize))
+	{
+		return false;
+	}
+	Main.MainLayer->LoadingRange = LoadingRange;
+	Main.HLODSetups.Reset();
+	for (int32 Index = 0; Index < HLODLayers.Num(); ++Index)
+	{
+		FRuntimePartitionHLODSetup& Setup = Main.HLODSetups.AddDefaulted_GetRef();
+		Setup.Name = *FString::Printf(TEXT("HLOD%d"), Index);
+		Setup.HLODLayers = {HLODLayers[Index]};
+		Setup.bIsSpatiallyLoaded = true;
+		Setup.PartitionLayer = Main.MainLayer->CreateHLODRuntimePartition(Index);
+		if (!Setup.PartitionLayer || !SetUInt32Property(Setup.PartitionLayer, TEXT("CellSize"), HLODCellSizes[Index]))
+		{
+			return false;
+		}
+		// HLOD actors are given the grid "<main partition>:<HLOD partition name>", and the grid is
+		// valid only if that name is the setup's (the copy starts with the main partition's name).
+		Setup.PartitionLayer->Name = Setup.Name;
+		Setup.PartitionLayer->LoadingRange = HLODLoadingRanges[Index];
+	}
+	Hash->MarkPackageDirty();
+	UE_LOG(LogWildernessBuild, Display, TEXT("Streaming grid: %d cm cells loaded within %d cm, %d HLOD level(s)"), CellSize, LoadingRange, HLODLayers.Num());
+	return true;
+}
+
+bool UWildernessBuildLibrary::SetActorSpatiallyLoaded(AActor* Actor, bool bSpatiallyLoaded)
+{
+	if (!Actor)
+	{
+		return false;
+	}
+	if (Actor->GetIsSpatiallyLoaded() != bSpatiallyLoaded)
+	{
+		if (!Actor->CanChangeIsSpatiallyLoadedFlag())
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("%s can't change whether it is spatially loaded"), *Actor->GetActorLabel());
+			return false;
+		}
+		Actor->Modify();
+		Actor->SetIsSpatiallyLoaded(bSpatiallyLoaded);
+	}
 	return true;
 }
 

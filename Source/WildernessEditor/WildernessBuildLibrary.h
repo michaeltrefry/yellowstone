@@ -11,6 +11,7 @@ class AWaterBodyLake;
 class UGerstnerWaterWaveGeneratorBase;
 class UGerstnerWaterWaves;
 class AWildernessLake;
+class UHLODLayer;
 class UMaterialInterface;
 
 /**
@@ -37,6 +38,24 @@ public:
 	/** Turn World Partition streaming on or off for the current editor world. */
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
 	static bool SetWorldStreamingEnabled(bool bEnabled);
+
+	/**
+	 * Set the streaming grid of the editor world (a runtime hash set with one main partition, the
+	 * World Partition default): its cells are CellSize cm wide and load within LoadingRange cm of the
+	 * player. Past that, actors in HLODLayers[i] show as HLODs, streamed on a grid of HLODCellSizes[i]
+	 * cm cells loaded within HLODLoadingRanges[i] cm (finest level first). Replaces any earlier HLOD
+	 * setups. False if the world has no such grid or the arrays differ in length.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static bool SetStreamingGrid(int32 CellSize, int32 LoadingRange, const TArray<UHLODLayer*>& HLODLayers,
+		const TArray<int32>& HLODCellSizes, const TArray<int32>& HLODLoadingRanges);
+
+	/**
+	 * Set whether Actor streams with the World Partition grid (true) or is always loaded (false).
+	 * False if Actor is null or its flag can't change.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static bool SetActorSpatiallyLoaded(AActor* Actor, bool bSpatiallyLoaded);
 
 	/** Terrain height (world cm) at X,Y, or -1e9 if no landscape component covers it. */
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")

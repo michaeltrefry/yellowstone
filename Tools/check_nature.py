@@ -34,6 +34,7 @@ import unreal
 PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 sys.path.insert(0, os.path.join(PROJECT, "Tools"))
 import build_nature  # noqa: E402
+import streaming  # noqa: E402
 
 SAMPLES = 40
 MAX_ENCLOSED = 2  # samples per kind that may count as blocked only by a neighbour
@@ -94,9 +95,9 @@ def pick(groups, rng, n):
 def main():
     meshes = build_nature.Meshes(fix_materials=False)  # nothing is created or saved
     world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
-    sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    actors = sub.get_all_level_actors()
-    cells = [a for a in actors if build_nature.TAG in [str(t) for t in a.tags]]
+    # With streaming on, the editor loads none of the nature cells by itself.
+    actors = streaming.load_all_actors()
+    cells = [a for a in actors if streaming.is_nature(a)]
     ignore = [a for a in actors if isinstance(a, (unreal.LandscapeProxy, unreal.WaterBody, unreal.WaterZone))
               or a.get_class().get_name() in ("WildernessLake",)]
     lib = unreal.WildernessBuildLibrary

@@ -82,26 +82,18 @@
     "engelmann_spruce": {
       "collision": true,
       "near": [
-        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_A",
-        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_B",
-        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_C",
-        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_D",
-        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_E",
-        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_F",
-        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_G",
-        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_H"
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_G_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_F_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_D_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_small_HD"
       ],
       "far": [
-        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_1",
-        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_10",
-        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_2",
-        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_3",
-        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_4",
-        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_5",
-        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_6",
-        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_7",
-        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_8",
-        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_9"
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_G_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/Pinus_contorta_F_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_D_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_small_HD_billboard"
       ]
     },
     "aspen": {

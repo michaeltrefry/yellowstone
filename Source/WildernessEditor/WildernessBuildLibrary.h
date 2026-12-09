@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
+#include "WildernessNatureCollision.h"
 #include "WildernessBuildLibrary.generated.h"
 
 class ALandscape;
@@ -65,6 +66,42 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
 	static UGerstnerWaterWaves* SetGerstnerWaves(AWaterBody* WaterBody, UGerstnerWaterWaveGeneratorBase* Generator);
+
+	/** Spawn an actor whose only component is a static scene root at Location (a nature cell). */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static AActor* SpawnEmptyActor(const FString& Label, FVector Location);
+
+	/**
+	 * Add one instanced component showing Mesh to Actor, with static mobility: a hierarchical instanced
+	 * static mesh for a UStaticMesh (it, unlike a plain instanced static mesh drawn without Nanite,
+	 * applies the per-instance cull distances) or an instanced skinned mesh
+	 * for a skinned asset (Nanite skeletal meshes). Transforms are world space; with Ground set, each
+	 * transform's Z is added to the terrain height at its XY, or at GroundAt[i] if GroundAt is not
+	 * empty (one point per transform: a collider snaps to the ground under the mesh it belongs to,
+	 * not under its own centre). Set the component's properties
+	 * (collision, culling, shadows) before calling RegisterInstances. Null if Mesh is neither kind.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static UPrimitiveComponent* AddMeshInstances(AActor* Actor, UObject* Mesh, const TArray<FTransform>& Transforms,
+		ALandscape* Ground, const TArray<FVector2D>& GroundAt);
+
+	/** Register a component made by AddMeshInstances, after its properties are set. */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static void RegisterInstances(UPrimitiveComponent* Component);
+
+	/**
+	 * Add a UWildernessNatureCollision to a nature cell Actor holding Pairs: at BeginPlay it turns off
+	 * each collider whose visual mesh is missing (a checkout without the Fab packs).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static UWildernessNatureCollision* AddNatureCollision(AActor* Actor, const TArray<FWildernessColliderPair>& Pairs);
+
+	/**
+	 * World-space locations of every instance of an instanced static or skinned mesh component. Logs an
+	 * error and returns nothing if the skinned instance data can't be read.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static TArray<FVector> GetInstanceLocations(UPrimitiveComponent* Component);
 
 	/**
 	 * End a scripted editor run now, with exit code 0: flush the log, then exit without the

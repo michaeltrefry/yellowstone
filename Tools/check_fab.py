@@ -77,8 +77,9 @@ def path_violation(path):
             return "is under an HLOD folder (%s/), where built HLOD meshes and textures are saved" % d
     if roots[0] == 0 and len(parts) > 1 and parts[1].lower() not in OWN_CONTENT_DIRS:
         return ("is under Content/%s, which is not one of the project's own folders (a Fab pack "
-                "added from the Launcher lands there). Move it under Content/Fab with the editor, "
-                "or if it really is ours add it to OWN_CONTENT_DIRS in Tools/check_fab.py" % parts[1])
+                "added from the Launcher lands there, and .gitignore ignores it). Unstage it and do not "
+                "force-add Fab packs; if the folder really is ours, add it to OWN_CONTENT_DIRS in "
+                "Tools/check_fab.py and to the .gitignore allowlist" % parts[1])
     return None
 
 

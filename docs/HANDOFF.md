@@ -207,7 +207,7 @@ clone; all worktrees of a clone share it):
   put their paths in `Tools/nature_assets.json`. The check also fails on any top-level `Content/` entry that is not in
   `OWN_CONTENT_DIRS` (top of `Tools/check_fab.py`: Maps, Terrain, Water, Nature, PCG,
   `__ExternalActors__`, `__ExternalObjects__`, Test), so a Launcher pack cannot be
-  committed by accident.
+  committed even with `git add -f`.
 - **Adding our own top-level `Content/` folder:** add its lowercase name to
   `OWN_CONTENT_DIRS` and a `!/Content/<Folder>/` line to `.gitignore` in the same commit
   (`Tools/test_nature_assets.py` checks the two lists match).

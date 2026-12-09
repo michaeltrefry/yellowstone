@@ -6,8 +6,8 @@ is one edit to the JSON. Fab assets are not in git (E1): a fresh clone has none 
 them, and report() names the kinds that will be left out instead of failing.
 
 Terrain kinds (terrain_*) hold material or texture paths; every other kind holds
-mesh paths. Plain Python except report(), which is given an exists() check (in the
-editor: unreal.EditorAssetLibrary.does_asset_exist).
+mesh paths. Plain Python except report_in_editor(); report() takes the exists() check
+as an argument, so the tests run without Unreal.
 """
 
 import json
@@ -94,3 +94,12 @@ def report(kinds, exists, log=print):
                 log(f"Wilderness nature: {name} asset not found: {p}")
     log("Wilderness nature: missing kinds: " + (", ".join(missing) if missing else "none"))
     return missing
+
+
+def report_in_editor():
+    """report() inside the Unreal editor, after the asset registry has finished its
+    startup scan (before that, installed assets can read as missing)."""
+    import unreal
+
+    unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()
+    return report(load(), unreal.EditorAssetLibrary.does_asset_exist, unreal.log)

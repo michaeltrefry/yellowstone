@@ -16,6 +16,5 @@ import unreal
 sys.path.insert(0, os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "Tools"))
 import nature_assets  # noqa: E402
 
-unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()
-nature_assets.report(nature_assets.load(), unreal.EditorAssetLibrary.does_asset_exist, unreal.log)
+nature_assets.report_in_editor()
 unreal.WildernessBuildLibrary.quit_editor_now()

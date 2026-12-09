@@ -134,8 +134,16 @@ clone; all worktrees of a clone share it):
   `.uasset` / `.umap` whose name table has the class `WorldPartitionHLOD` (the built HLOD actor), `HLODActorExternalResources` (its separate resources package with the meshes, materials and textures) or `HLODProxy`. Unstage both HLOD packages if it trips.
   The check reads the real bytes through the LFS object store (the staged blob is only a
   pointer). The HLOD *layer* assets (`Tetons_HLODLayer_*`) are class `HLODLayer`: allowed.
-- Fab "unreal-engine" packs can land in `Content/<ListingName>/`, which no rule can
-  recognise by name. Import into `Content/Fab/` or add that folder to `.gitignore`.
+- **Adding a Fab pack safely.** Install it with the editor's Fab plugin, which imports
+  into `Content/Fab/` (git-ignored). A pack added from the Epic Games Launcher ("Add to
+  Project") lands in `Content/<PackName>/`: in the Content Browser, drag that folder under
+  `Content/Fab/` (Move here) so references are fixed up, then delete the empty folder
+  and its redirectors. The check fails on any top-level `Content/` entry that is not in
+  `OWN_CONTENT_DIRS` (top of `Tools/check_fab.py`: Maps, Terrain, Water, Nature, PCG,
+  `__ExternalActors__`, `__ExternalObjects__`, Test), so a Launcher pack cannot be
+  committed by accident.
+- **Adding our own top-level `Content/` folder:** add its lowercase name to
+  `OWN_CONTENT_DIRS` in the same commit.
 - Not confirmed (engine HLOD build source is not in the Mac install; nothing was run):
   the folder built HLOD resources are saved to. The check therefore also blocks any
   `HLOD`-named folder, and the actor-class test catches the actor package wherever it is.

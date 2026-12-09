@@ -12,6 +12,7 @@ Exit status 0 = clean, 1 = violation (or a file that could not be verified).
 Standard library only. Install the hook with `sh Tools/install_hooks.sh`.
 
 What counts as a violation:
+  0. Path: a top-level Content/ entry (folder or loose file) not in OWN_CONTENT_DIRS.
   1. Path: any directory under a Content/ root (the project's or a plugin's) named Fab, Megascans or MSPresets (the
      Fab plugin imports to /Game/Fab; Quixel Bridge used /Game/Megascans and
      /Game/MSPresets), or named HLOD / HLODs / __HLOD__ (where built HLOD
@@ -29,6 +30,14 @@ import struct
 import subprocess
 import sys
 
+# The project's own top-level entries under Content/ (case-insensitive). Anything
+# else there fails: an Unreal-format Fab pack added from the Epic Games Launcher
+# lands in Content/<PackName>/. If a folder is really ours, add it here.
+OWN_CONTENT_DIRS = {
+    "maps", "terrain", "water", "nature", "pcg",
+    "__externalactors__", "__externalobjects__",
+    "test",  # git-ignored scratch from Tools/test_*.py
+}
 FAB_DIRS = {"fab", "megascans", "mspresets"}
 HLOD_DIRS = {"hlod", "hlods", "__hlod__"}
 # FName entries in a package's name table are an int32 length (including the
@@ -66,6 +75,10 @@ def path_violation(path):
             return "is under a Fab / Megascans folder (%s/)" % d
         if d.lower() in HLOD_DIRS:
             return "is under an HLOD folder (%s/), where built HLOD meshes and textures are saved" % d
+    if roots[0] == 0 and len(parts) > 1 and parts[1].lower() not in OWN_CONTENT_DIRS:
+        return ("is under Content/%s, which is not one of the project's own folders (a Fab pack "
+                "added from the Launcher lands there). Move it under Content/Fab with the editor, "
+                "or if it really is ours add it to OWN_CONTENT_DIRS in Tools/check_fab.py" % parts[1])
     return None
 
 

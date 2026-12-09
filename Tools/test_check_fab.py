@@ -49,6 +49,25 @@ class CheckFab(unittest.TestCase):
         pointer = ("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n" % (oid, len(data))).encode()
         self.add(path, pointer)
 
+    def test_unknown_top_level_folder_fails(self):
+        self.add("Content/StylizedProvence/Meshes/SM_Tree.uasset", b"x")
+        problems = check_fab.check(self.root)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("not one of the project's own", problems[0])
+
+    def test_loose_content_file_fails(self):
+        self.add("Content/Loose.uasset", b"x")
+        self.assertEqual(len(check_fab.check(self.root)), 1)
+
+    def test_own_folders_pass(self):
+        for d in ("Maps", "Terrain", "Water", "Nature", "PCG", "__ExternalActors__", "__ExternalObjects__", "Test"):
+            self.add("Content/%s/a.txt" % d, b"x")
+        self.assertEqual(check_fab.check(self.root), [])
+
+    def test_plugin_content_not_allowlisted(self):
+        self.add("Plugins/Foo/Content/Anything/a.txt", b"x")
+        self.assertEqual(check_fab.check(self.root), [])
+
     def test_clean_layer_asset_passes(self):
         self.add_lfs("Content/Maps/Tetons_HLODLayer_Merged.uasset",
                      name_table("HLODLayer", "WorldPartitionHLODSourceActors", "HLODBuilderSettings"))
@@ -73,11 +92,11 @@ class CheckFab(unittest.TestCase):
         self.assertIn("WorldPartitionHLOD", problems[0])
 
     def test_hlod_actor_plain_blob_fails(self):
-        self.add("Content/X/a.uasset", name_table("WorldPartitionHLOD"))
+        self.add("Content/Maps/a.uasset", name_table("WorldPartitionHLOD"))
         self.assertEqual(len(check_fab.check(self.root)), 1)
 
     def test_hlod_proxy_fails(self):
-        self.add("Content/X/a.uasset", name_table("HLODProxy"))
+        self.add("Content/Maps/a.uasset", name_table("HLODProxy"))
         self.assertEqual(len(check_fab.check(self.root)), 1)
 
     def test_hlod_external_resources_fails(self):
@@ -95,7 +114,7 @@ class CheckFab(unittest.TestCase):
         self.assertEqual(len(check_fab.check(self.root)), 3)
 
     def test_missing_lfs_object_fails_closed(self):
-        self.add("Content/X/a.uasset",
+        self.add("Content/Maps/a.uasset",
                  b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 5\n")
         self.assertIn("could not verify", check_fab.check(self.root)[0])
 

@@ -46,8 +46,8 @@
     110,
     52
    ],
-   "cells": 421572,
-   "percent": 10.21
+   "cells": 428247,
+   "percent": 10.372
   },
   {
    "id": 2,
@@ -57,8 +57,8 @@
     70,
     60
    ],
-   "cells": 481338,
-   "percent": 11.657
+   "cells": 481410,
+   "percent": 11.659
   },
   {
    "id": 3,
@@ -68,7 +68,7 @@
     200,
     60
    ],
-   "cells": 21833,
+   "cells": 21860,
    "percent": 0.529
   },
   {
@@ -79,8 +79,8 @@
     170,
     120
    ],
-   "cells": 1029679,
-   "percent": 24.938
+   "cells": 1043349,
+   "percent": 25.269
   },
   {
    "id": 5,
@@ -90,8 +90,8 @@
     215,
     90
    ],
-   "cells": 331151,
-   "percent": 8.02
+   "cells": 309727,
+   "percent": 7.501
   },
   {
    "id": 6,
@@ -101,8 +101,8 @@
     190,
     170
    ],
-   "cells": 147391,
-   "percent": 3.57
+   "cells": 148290,
+   "percent": 3.591
   },
   {
    "id": 7,
@@ -112,8 +112,8 @@
     130,
     125
    ],
-   "cells": 991994,
-   "percent": 24.025
+   "cells": 992075,
+   "percent": 24.027
   },
   {
    "id": 8,
@@ -143,6 +143,12 @@
    "class": "nodata",
    "attribute": "EVT_NAME",
    "regex": "Fill-NoData",
+   "proxy": null
+  },
+  {
+   "class": "fill_from_neighbours",
+   "attribute": "EVT_PHYS",
+   "regex": "^Developed",
    "proxy": null
   },
   {
@@ -238,8 +244,8 @@
   {
    "class": "meadow",
    "attribute": "EVT_PHYS",
-   "regex": "Developed|Agricultur",
-   "proxy": "roads, buildings and pasture: open ground, nothing to plant on it yet"
+   "regex": "Agricultur",
+   "proxy": "cropland drawn as meadow"
   }
  ],
  "evt_mapping": [
@@ -465,9 +471,9 @@
    "evt_lf": "Developed",
    "evt_phys": "Developed-Roads",
    "evt_gp_n": "Developed-Roads",
-   "class": "meadow",
-   "rule": "EVT_PHYS ~ /Developed|Agricultur/",
-   "proxy": "roads, buildings and pasture: open ground, nothing to plant on it yet",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null,
    "cells": 21001,
    "percent": 0.509
   },
@@ -597,9 +603,9 @@
    "evt_lf": "Shrub",
    "evt_phys": "Developed",
    "evt_gp_n": "Developed-Upland Shrubland",
-   "class": "sagebrush",
-   "rule": "EVT_LF ~ /^Shrub$/",
-   "proxy": "other low-elevation shrubland drawn as sagebrush",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null,
    "cells": 326,
    "percent": 0.008
   },
@@ -621,9 +627,9 @@
    "evt_lf": "Shrub",
    "evt_phys": "Developed",
    "evt_gp_n": "Developed-Upland Shrubland",
-   "class": "sagebrush",
-   "rule": "EVT_LF ~ /^Shrub$/",
-   "proxy": "other low-elevation shrubland drawn as sagebrush",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null,
    "cells": 264,
    "percent": 0.006
   },
@@ -645,9 +651,9 @@
    "evt_lf": "Tree",
    "evt_phys": "Developed",
    "evt_gp_n": "Developed-Upland Evergreen Forest",
-   "class": "spruce_fir",
-   "rule": "EVT_LF ~ /^Tree$/",
-   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null,
    "cells": 160,
    "percent": 0.004
   },
@@ -657,9 +663,9 @@
    "evt_lf": "Tree",
    "evt_phys": "Developed",
    "evt_gp_n": "Developed-Upland Evergreen Forest",
-   "class": "spruce_fir",
-   "rule": "EVT_LF ~ /^Tree$/",
-   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null,
    "cells": 153,
    "percent": 0.004
   },
@@ -669,9 +675,9 @@
    "evt_lf": "Developed",
    "evt_phys": "Developed-Low Intensity",
    "evt_gp_n": "Developed-Low Intensity",
-   "class": "meadow",
-   "rule": "EVT_PHYS ~ /Developed|Agricultur/",
-   "proxy": "roads, buildings and pasture: open ground, nothing to plant on it yet",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null,
    "cells": 146,
    "percent": 0.004
   },
@@ -681,9 +687,9 @@
    "evt_lf": "Developed",
    "evt_phys": "Developed-Medium Intensity",
    "evt_gp_n": "Developed-Medium Intensity",
-   "class": "meadow",
-   "rule": "EVT_PHYS ~ /Developed|Agricultur/",
-   "proxy": "roads, buildings and pasture: open ground, nothing to plant on it yet",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null,
    "cells": 146,
    "percent": 0.004
   },
@@ -705,9 +711,9 @@
    "evt_lf": "Tree",
    "evt_phys": "Developed",
    "evt_gp_n": "Developed-Upland Mixed Forest",
-   "class": "spruce_fir",
-   "rule": "EVT_LF ~ /^Tree$/",
-   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null,
    "cells": 67,
    "percent": 0.002
   },
@@ -717,8 +723,8 @@
    "evt_lf": "Herb",
    "evt_phys": "Developed",
    "evt_gp_n": "Developed-Upland Herbaceous",
-   "class": "meadow",
-   "rule": "EVT_LF ~ /^Herb$/",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
    "proxy": null,
    "cells": 55,
    "percent": 0.001
@@ -729,9 +735,9 @@
    "evt_lf": "Tree",
    "evt_phys": "Developed",
    "evt_gp_n": "Developed-Upland Mixed Forest",
-   "class": "spruce_fir",
-   "rule": "EVT_LF ~ /^Tree$/",
-   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null,
    "cells": 53,
    "percent": 0.001
   },
@@ -741,9 +747,9 @@
    "evt_lf": "Developed",
    "evt_phys": "Developed-High Intensity",
    "evt_gp_n": "Developed-High Intensity",
-   "class": "meadow",
-   "rule": "EVT_PHYS ~ /Developed|Agricultur/",
-   "proxy": "roads, buildings and pasture: open ground, nothing to plant on it yet",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null,
    "cells": 44,
    "percent": 0.001
   },
@@ -765,13 +771,31 @@
    "evt_lf": "Herb",
    "evt_phys": "Developed",
    "evt_gp_n": "Developed-Upland Herbaceous",
-   "class": "meadow",
-   "rule": "EVT_LF ~ /^Herb$/",
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
    "proxy": null,
    "cells": 32,
    "percent": 0.001
   }
  ],
+ "developed_fill": {
+  "window_cells": 5,
+  "never": [
+   "nodata",
+   "water"
+  ],
+  "landfire_cells_filled": 4736,
+  "map_km2": 2.245,
+  "map_percent": 0.544,
+  "became": {
+   "lodgepole_pine": 0.667,
+   "spruce_fir": 0.051,
+   "aspen": 0.003,
+   "sagebrush": 1.426,
+   "willow_wetland": 0.09,
+   "bare_rock": 0.008
+  }
+ },
  "lake_check": {
   "lakes": [
    {

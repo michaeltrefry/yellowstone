@@ -9,7 +9,13 @@ Source (public domain, 30 m cells, USGS / LANDFIRE):
 Both are fetched into SourceData/raw/ (git-ignored) on the first run and reused after.
 
 Each EVT code is put in one of nine classes by matching its attribute names against
-CLASS_RULES (first match wins), never by a list of numeric codes.
+CLASS_RULES (first match wins), never by a list of numeric codes. Developed cells (roads,
+buildings, urban vegetation) get no class: on the 30 m cells, each takes the most common
+land class in the 5 x 5 cells around it, repeated until none is left.
+
+Downloads are checked (TIFF signature; CSV header with VALUE and EVT_NAME) before they
+are saved and again when reused, and the raster must be EPSG:5070 with exactly the
+requested corner and size; otherwise the script stops and names the file to delete.
 
 Grid: one class cell per 4 x 4 landscape quads = 10 m, 2032 x 2032 cells. 8128 quads
 only divide by powers of two and 127, so 30 m (12 quads) does not fit; 10 m is the
@@ -27,6 +33,7 @@ Outputs (SourceData/generated/):
   teton_vegetation_jenny_string.png  10 m detail around Jenny and String Lakes
 
 Needs only numpy and Pillow. Run:  Tools/.venv/bin/python -I Tools/prepare_vegetation.py
+(Windows: Tools/.venv/Scripts/python.exe -I Tools/prepare_vegetation.py)
 Run prepare_terrain.py first if the terrain changed (this reads teton_terrain.json and
 teton_height.r16).
 """
@@ -75,6 +82,11 @@ CLASSES = [
     (9, "water", (40, 90, 200)),
 ]
 CLASS_ID = {name: cid for cid, name, _ in CLASSES}
+# Not a class: these LANDFIRE cells take the most common land class around them.
+FILL = "fill_from_neighbours"
+FILL_ID = 255
+FILL_WINDOW = 5  # neighbourhood, in 30 m LANDFIRE cells
+FILL_NEVER = ("nodata", "water")  # classes a filled cell never takes
 
 # (class, attribute, regex, proxy). Matched case-insensitively; first match wins, so
 # special cases go before general ones. `proxy` is None when the EVT is what the class
@@ -82,6 +94,9 @@ CLASS_ID = {name: cid for cid, name, _ in CLASSES}
 # reported as guesses.
 CLASS_RULES = [
     ("nodata", "EVT_NAME", r"Fill-NoData", None),
+    # The game has no roads or buildings: developed and urban cells (all of their
+    # EVT_PHYS values start "Developed") get the land around them instead.
+    (FILL, "EVT_PHYS", r"^Developed", None),
     ("water", "EVT_PHYS", r"Open Water", None),
     ("snow", "EVT_PHYS", r"Snow-Ice", None),
     ("bare_rock", "EVT_PHYS", r"Sparsely Vegetated|Barren", None),
@@ -100,8 +115,7 @@ CLASS_RULES = [
      "alpine / subalpine low shrubs read as tundra or meadow, not sagebrush"),
     ("sagebrush", "EVT_NAME", r"Sagebrush|Bitterbrush", None),
     ("sagebrush", "EVT_LF", r"^Shrub$", "other low-elevation shrubland drawn as sagebrush"),
-    ("meadow", "EVT_PHYS", r"Developed|Agricultur",
-     "roads, buildings and pasture: open ground, nothing to plant on it yet"),
+    ("meadow", "EVT_PHYS", r"Agricultur", "cropland drawn as meadow"),
 ]
 GUESS_REPORT_PERCENT = 0.5
 
@@ -198,11 +212,35 @@ def request_box(grid):
     return xmin, ymin, xmax, ymax
 
 
-def fetch(url, dest):
+def is_tiff(head: bytes) -> bool:
+    return head[:4] in (b"II*\0", b"MM\0*")
+
+
+def is_evt_table(head: bytes) -> bool:
+    first = head.decode("utf-8-sig", errors="replace").splitlines()[:1]
+    columns = first[0].split(",") if first else []
+    return "VALUE" in columns and "EVT_NAME" in columns
+
+
+def get_file(url, dest, valid, what):
+    """Download `url` to `dest` unless a valid copy is there. A download is checked with
+    `valid(first bytes)` before it is moved into place, and so is a reused file."""
+    if dest.exists():
+        with dest.open("rb") as fh:
+            head = fh.read(4096)
+        if not valid(head):
+            raise RuntimeError(f"{dest} is not a valid {what} (it starts {head[:80]!r}); "
+                               f"delete it and rerun to download it again from {url}")
+        print(f"reusing {dest.relative_to(ROOT)}")
+        return
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=300) as resp:
         data = resp.read()
-    dest.write_bytes(data)
+    if not valid(data[:4096]):
+        raise RuntimeError(f"{url} did not return a {what}; it starts {data[:200]!r}")
+    part = dest.with_name(dest.name + ".part")
+    part.write_bytes(data)
+    part.replace(dest)
     print(f"fetched {dest.name}: {len(data) / 1e6:.2f} MB from {url}")
 
 
@@ -220,26 +258,20 @@ def get_raster(box):
     url = f"{SERVICE}/exportImage?{urllib.parse.urlencode(params)}"
     RAW_RASTER_DIR.mkdir(parents=True, exist_ok=True)
     dest = RAW_RASTER_DIR / f"LF2025_EVT_{xmin:.0f}_{ymin:.0f}_{xmax:.0f}_{ymax:.0f}.tif"
-    if not dest.exists():
-        fetch(url, dest)
-    else:
-        print(f"reusing {dest.relative_to(ROOT)}")
-    return dest, url
+    get_file(url, dest, is_tiff, "TIFF")
+    return dest, url, (height, width)
 
 
 def get_table():
     RAW_TABLE_DIR.mkdir(parents=True, exist_ok=True)
     dest = RAW_TABLE_DIR / "LF2025_EVT.csv"
-    if not dest.exists():
-        fetch(TABLE_URL, dest)
-    else:
-        print(f"reusing {dest.relative_to(ROOT)}")
+    get_file(TABLE_URL, dest, is_evt_table, "EVT attribute table (CSV with VALUE, EVT_NAME)")
     with dest.open(newline="", encoding="utf-8-sig") as fh:
         return {int(row["VALUE"]): row for row in csv.DictReader(fh)}
 
 
-def load_raster(path, box):
-    """Read the GeoTIFF and check its georeferencing against the box we asked for."""
+def load_raster(path, box, shape):
+    """Read the GeoTIFF; fail unless it is exactly the EPSG:5070 cells we asked for."""
     img = Image.open(path)
     tags = img.tag_v2
     scale = tags.get(33550)  # ModelPixelScaleTag
@@ -248,26 +280,29 @@ def load_raster(path, box):
     data = np.array(img)
     if data.dtype != np.int16:
         data = data.astype(np.int16)
-    if scale is None or tie is None:
-        raise RuntimeError(f"{path.name} has no GeoTIFF tags")
-    # GTRasterTypeGeoKey (1025): 1 = PixelIsArea, so the tie point is a cell corner.
-    raster_type = 1
-    if keys:
-        for i in range(4, len(keys), 4):
-            if keys[i] == 1025:
-                raster_type = keys[i + 3]
+    bad = f"{path} does not match its request; delete it and rerun"
+    if scale is None or tie is None or not keys:
+        raise RuntimeError(f"{bad} (no GeoTIFF tags)")
+    geokeys = {keys[i]: keys[i + 3] for i in range(4, len(keys), 4)}
+    crs = geokeys.get(3072)  # ProjectedCSTypeGeoKey
+    raster_type = geokeys.get(1025, 1)  # GTRasterTypeGeoKey: 1 PixelIsArea, 2 PixelIsPoint
     x0 = tie[3] - tie[0] * scale[0]
     y0 = tie[4] + tie[1] * scale[1]
-    if raster_type == 2:  # PixelIsPoint: tie point is a cell centre
+    if raster_type == 2:  # tie point is a cell centre
         x0 -= scale[0] / 2
         y0 += scale[1] / 2
-    print(f"EVT raster {data.shape[1]}x{data.shape[0]}, cell {scale[0]} x {scale[1]} m, "
+    print(f"EVT raster {data.shape[1]}x{data.shape[0]}, EPSG:{crs}, cell {scale[0]} x {scale[1]} m, "
           f"top-left ({x0:.1f}, {y0:.1f}), raster type {raster_type}")
     xmin, _, _, ymax = box
+    if crs != 5070:
+        raise RuntimeError(f"{bad} (ProjectedCSTypeGeoKey is {crs}, expected 5070)")
     if abs(scale[0] - SRC_CELL_M) > 1e-6 or abs(scale[1] - SRC_CELL_M) > 1e-6:
-        raise RuntimeError(f"expected {SRC_CELL_M} m cells, got {scale[:2]}")
+        raise RuntimeError(f"{bad} (cells are {scale[0]} x {scale[1]} m, expected {SRC_CELL_M})")
     if abs(x0 - xmin) > 0.01 or abs(y0 - ymax) > 0.01:
-        print(f"  note: corner differs from the request ({xmin}, {ymax}); using the file's")
+        raise RuntimeError(f"{bad} (top-left corner ({x0}, {y0}), requested ({xmin}, {ymax}))")
+    if data.shape != shape:
+        raise RuntimeError(f"{bad} ({data.shape[1]}x{data.shape[0]} cells, requested "
+                           f"{shape[1]}x{shape[0]})")
     return data, x0, y0, float(scale[0]), float(scale[1])
 
 
@@ -286,6 +321,33 @@ def classify_codes(table, codes):
             raise RuntimeError(f"no rule for EVT {code} {row['EVT_NAME']} "
                                f"(LF {row['EVT_LF']}, PHYS {row['EVT_PHYS']})")
     return lut
+
+
+def fill_from_neighbours(cls):
+    """Give every FILL_ID cell the most common land class in the FILL_WINDOW square around
+    it (ties: the lower class id), repeating until none is left. Returns the cell count."""
+    cls = cls.copy()
+    candidates = [cid for cid, name, _ in CLASSES if name not in FILL_NEVER]
+    r = FILL_WINDOW // 2
+    todo = cls == FILL_ID
+    total = int(todo.sum())
+    while todo.any():
+        best = np.zeros(cls.shape, np.int32)
+        best_id = np.zeros(cls.shape, np.uint8)
+        for cid in candidates:
+            ii = np.pad(cls == cid, r).astype(np.int32).cumsum(0).cumsum(1)
+            ii = np.pad(ii, ((1, 0), (1, 0)))
+            w = FILL_WINDOW
+            count = ii[w:, w:] - ii[:-w, w:] - ii[w:, :-w] + ii[:-w, :-w]
+            better = count > best
+            best[better] = count[better]
+            best_id[better] = cid
+        done = todo & (best > 0)
+        if not done.any():
+            raise RuntimeError(f"{int(todo.sum())} developed cells have no land around them")
+        cls[done] = best_id[done]
+        todo &= ~done
+    return cls, total
 
 
 def sample_onto_grid(grid, evt, x0, y0, sx, sy):
@@ -447,17 +509,32 @@ def main():
     box = request_box(grid)
     print(f"class grid {grid.n}x{grid.n} at {grid.cell_m} m; EPSG:5070 box {box}")
 
-    raster_path, raster_url = get_raster(box)
+    raster_path, raster_url, shape = get_raster(box)
     table = get_table()
-    evt, x0, y0, sx, sy = load_raster(raster_path, box)
+    evt, x0, y0, sx, sy = load_raster(raster_path, box, shape)
 
+    # Classify the 30 m LANDFIRE cells, fill the developed ones from their neighbours,
+    # then take each 10 m cell's class from the LANDFIRE cell its centre falls in.
+    raster_codes = np.unique(evt)
+    lut = classify_codes(table, raster_codes)
+    lo = int(raster_codes.min())
+    code_to_class = np.zeros(int(raster_codes.max()) - lo + 1, np.uint8)
+    for code in raster_codes:
+        cls = lut[int(code)][0]
+        code_to_class[int(code) - lo] = FILL_ID if cls == FILL else CLASS_ID[cls]
+    evt_classes, filled_src = fill_from_neighbours(code_to_class[evt.astype(np.int64) - lo])
+    classes = sample_onto_grid(grid, evt_classes, x0, y0, sx, sy)
     grid_evt = sample_onto_grid(grid, evt, x0, y0, sx, sy)
     codes, counts = np.unique(grid_evt, return_counts=True)
-    lut = classify_codes(table, codes)
-    code_to_class = np.zeros(int(codes.max()) - int(codes.min()) + 1, np.uint8)
-    for code in codes:
-        code_to_class[int(code) - int(codes.min())] = CLASS_ID[lut[int(code)][0]]
-    classes = code_to_class[grid_evt.astype(np.int64) - int(codes.min())]
+    filled = code_to_class[grid_evt.astype(np.int64) - lo] == FILL_ID
+    cell_km2 = grid.cell_m ** 2 / 1e6
+    fill_report = {
+        "landfire_cells_filled": filled_src,
+        "map_km2": round(float(filled.sum()) * cell_km2, 3),
+        "map_percent": round(100.0 * float(filled.mean()), 3),
+        "became": {name: round(float((filled & (classes == cid)).sum()) * cell_km2, 3)
+                   for cid, name, _ in CLASSES if (filled & (classes == cid)).any()},
+    }
 
     total = classes.size
     mapping = []
@@ -479,6 +556,9 @@ def main():
     print(f"\nguessed (proxy rule, {GUESS_REPORT_PERCENT}% of the map or more):")
     for pct, name, cls, proxy in guesses:
         print(f"  {pct:5.2f}%  {name} -> {cls}: {proxy}")
+    print(f"\ndeveloped cells filled from their neighbours: {filled_src} LANDFIRE cells; "
+          f"{fill_report['map_km2']} km2 ({fill_report['map_percent']}%) of the map, which became "
+          + ", ".join(f"{k} {v} km2" for k, v in fill_report["became"].items()))
 
     print("\nclass areas:")
     legend_json = []
@@ -534,6 +614,7 @@ def main():
         "rules": [{"class": c, "attribute": a, "regex": rx, "proxy": p}
                   for c, a, rx, p in CLASS_RULES],
         "evt_mapping": mapping,
+        "developed_fill": {"window_cells": FILL_WINDOW, "never": list(FILL_NEVER), **fill_report},
         "lake_check": {"lakes": ious, **check},
     }
     (GEN / "teton_vegetation.json").write_text(json.dumps(out, indent=1))

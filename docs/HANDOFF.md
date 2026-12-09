@@ -110,8 +110,9 @@ Useful views:
 (LF2025_EVT_CONUS, 30 m, public domain) into one of nine classes per 10 m cell of the
 landscape. Plant and rock placement should read it, not elevation rules.
 
-- **Rerun:** `Tools/.venv/bin/python -I Tools/prepare_vegetation.py` (about 4 s; needs
-  only numpy and Pillow, `uv pip install --python Tools/.venv/bin/python numpy pillow`).
+- **Rerun:** `Tools/.venv/bin/python -I Tools/prepare_vegetation.py` on the Mac,
+  `Tools/.venv/Scripts/python.exe -I Tools/prepare_vegetation.py` on Windows (about 4 s).
+  It needs only numpy and Pillow: `uv pip install --python <that python> numpy pillow`.
   On the first run it downloads, into `SourceData/raw/`:
   - an EVT clip from the LANDFIRE ImageServer (`lfps.usgs.gov/.../LF2025_EVT_CONUS/ImageServer/exportImage`),
     requested in the service's own projection (EPSG:5070, Conus Albers) with the box
@@ -137,15 +138,23 @@ landscape. Plant and rock placement should read it, not elevation rules.
   thin out narrow willow strips.
 - **Classes** (id, name; colour in the JSON): 1 lodgepole_pine, 2 spruce_fir, 3 aspen,
   4 sagebrush, 5 meadow, 6 willow_wetland, 7 bare_rock, 8 snow, 9 water. Shares of the
-  map: sagebrush 25%, bare rock 24%, water 16%, spruce-fir 12%, lodgepole 10%, meadow 8%,
+  map: sagebrush 25%, bare rock 24%, water 16%, spruce-fir 12%, lodgepole 10%, meadow 7.5%,
   willow/wetland 3.6%, snow 0.6%, aspen 0.5%.
+- **Roads and buildings:** the game has none, so developed EVTs (EVT_PHYS starting
+  "Developed": roads, buildings, urban vegetation) get no class. On the 30 m cells, before
+  sampling, each takes the most common land class (not water) in the 5 × 5 cells around
+  it, repeated until none is left. That fills 2.2 km² (0.54% of the map), mostly
+  sagebrush and lodgepole, so the road stripes are gone from the map.
 - **How EVTs become classes:** `CLASS_RULES` at the top of the script match EVT_NAME,
   EVT_LF or EVT_PHYS with regular expressions, first match wins; no numeric codes. Rules
   marked as a proxy are stand-ins, and the run lists every EVT over 0.5% of the map that
   a proxy rule caught. Now: Douglas-fir (3.2%) and whitebark-pine parkland (1.8%) →
   spruce_fir; cottonwood riparian woodland (2.0%) → willow_wetland; montane deciduous
-  shrubland (0.75%) → sagebrush; roads (0.5%) → meadow. Alpine and subalpine shrubland
-  → meadow.
+  shrubland (0.75%) → sagebrush. Alpine and subalpine shrubland → meadow.
+- **Checks on the downloads:** the TIFF signature and the CSV header (VALUE, EVT_NAME)
+  are checked before a download is saved and again when a saved file is reused, and the
+  raster must be EPSG:5070 with exactly the requested corner and size. If one fails, the
+  script stops and names the file to delete.
 - **Lake check:** LANDFIRE water against the lake outlines (IoU within 200 m of each
   lake): Jenny 0.96, Leigh 0.92, Jackson 0.83. Shifting the water by whole cells
   (±30 m) raises the all-lake IoU by at most 0.0004, so the two line up to within a cell.

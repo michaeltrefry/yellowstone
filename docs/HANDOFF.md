@@ -561,6 +561,42 @@ clone; all worktrees of a clone share it):
 `Tools/view_check.sh` on the Apple M5 Max, rendered off-screen at 1920x1080 with vsync
 off. Average fps over 10 s.
 
+**With textured ground and ground cover (WILD-5, 2026-12-09), two runs: not met.**
+Each run started once the 1-minute load had stayed under 8 for 30 s. Run 1 ran at load
+5.4–7.4 (median 6.5), run 2 at 5.0–9.7 (median 7.8). With no Unreal process running, other
+programs (Screen Sharing, WebKit, WindowServer) kept the GPU 32–33% busy (`ioreg`
+"Device Utilization %"), so these numbers are lower than on an idle GPU.
+
+| View | Run 1 | Run 2 | 1% low (run 1 / run 2) |
+|---|---|---|---|
+| jenny_lake_shore | 64.4 | 64.7 | 50.6 / 50.7 |
+| sagebrush_flats | 58.0 | 59.3 | 46.6 / 47.5 |
+| forest_edge | 57.5 | 59.5 | 44.8 / 46.7 |
+| alpine_lake | 67.0 | 71.9 | 49.4 / 54.0 |
+| grand_teton_slope | 88.1 | 87.6 | 60.9 / 61.2 |
+
+Reports: `Saved/ViewCheck/20261209_174343.txt` and `20261209_174824.txt`. sagebrush_flats
+and forest_edge miss 60 fps by 0.5–2.5 fps.
+
+What the ground cover costs at sagebrush_flats (8 s runs, interleaved, CSV median GPU
+time): grass on 56.5 and 56.4 fps (GPU 14.3 and 13.7 ms) against grass off 58.6 and 58.1
+fps (13.1 and 13.3 ms), so about 2 fps or 0.6–0.8 ms. Of that, the wind's velocity
+writes cost about 0.36 ms and the grass shadows about 0.16 ms
+(`r.Velocity.EnableVertexDeformation 0` 57.6 fps, `grass.DisableDynamicShadows 1` 57.8,
+both 58.5, against 56.5). The grass types now cast no dynamic shadow and stop waving past
+15 m. The GPU frame at that view: volumetric clouds 4.8 ms, Nanite visibility buffer
+2.6 ms, Lumen screen probes 1.0 ms, shadow depths 0.8 ms, volumetric fog 0.6 ms, base
+pass 0.6 ms. The render thread spends about 10.5 ms a frame waiting for occlusion
+results from the GPU (`r.AllowOcclusionQueries 0` cut it to 4.9 ms but left the frame
+rate the same), so the GPU is the limit. Not kept: `r.HZBOcclusion 1` (43.6 fps),
+`r.Visibility.TaskSchedule 0` (no change).
+
+Later A/B runs could not resolve the remaining 0.5–1 ms: with the other programs keeping
+the GPU 29–43% busy, the same setting measured 50–58 fps from run to run.
+`r.VolumetricFog 0`, `grass.DensityScale 0.5` and `0.6`, and `grass.CullDistanceScale 0.7`
+all fell inside that spread. Measure these again with Screen Sharing and browsers closed
+before choosing one.
+
 **With streaming and HLODs (WILD-7, 2026-12-09), two runs.** Forests and rocks as in
 WILD-6 but every billboard drawn (no thinning), cells streamed within 1.5 km, merged-
 billboard HLODs past that. Each run started once the 1-minute load had stayed under 8 for

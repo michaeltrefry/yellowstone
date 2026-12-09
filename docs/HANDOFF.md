@@ -94,6 +94,8 @@ Useful views:
 | `Tools/wilderness_water.py` | The older custom water: `M_LakeWater` and mesh lake surfaces. Still used by `test_water.py`; its lake naming is shared. |
 | `Tools/rebuild_water_material.py` | Rebuild only `M_LakeWater`. |
 | `Tools/test_water.py` | 1/8-scale test map `/Game/Test/WaterTest` with mesh Jenny + Leigh lakes (git-ignored). |
+| `Tools/check_fab.py` | Fails if Fab / Megascans content or a built World Partition HLOD is committed (see *Keeping Fab content out of git*). Run it bare for the whole tree, or with `--staged`. Tests: `python3 Tools/test_check_fab.py`. |
+| `Tools/install_hooks.sh` | One-time setup, `sh Tools/install_hooks.sh`: installs a pre-commit hook that runs `check_fab.py --staged`. |
 | `Tools/probe_tetons.py` | Read-only height probe of the saved map. |
 | `Tools/build_starter_map.py` | Old flat starter map `/Game/Maps/Wilderness`. The build scripts start the editor on it so Tetons is never loaded while being deleted. |
 | `SourceData/generated/` | Committed (LFS). Rebuild maps from it without the raw download. |
@@ -116,6 +118,28 @@ Useful views:
 - **Python venv** (only for `prepare_terrain.py` and `make_test_heightmap.py`):
   `uv venv Tools/.venv --python 3.12`, then
   `uv pip install --python Tools/.venv/bin/python numpy scipy tifffile imagecodecs pillow scikit-image`.
+
+## Keeping Fab content out of git
+
+The repo is public; Fab / Megascans assets are not redistributable, and neither are
+HLOD meshes and textures built from them. After cloning, run once (also in a new
+clone; all worktrees of a clone share it):
+
+    sh Tools/install_hooks.sh
+
+- `.gitignore` covers `Content/Fab/` (where the Fab plugin imports), `Content/Megascans/`,
+  `Content/MSPresets/` and any `HLOD` / `HLODs` / `__HLOD__` folder under `Content/`.
+- The hook goes in the shared `.git/hooks`, not `core.hooksPath`, so the Git LFS hooks
+  keep running. It refuses a commit that stages a file under those folders, or a
+  `.uasset` / `.umap` whose name table has the class `WorldPartitionHLOD` or `HLODProxy`.
+  The check reads the real bytes through the LFS object store (the staged blob is only a
+  pointer). The HLOD *layer* assets (`Tetons_HLODLayer_*`) are class `HLODLayer`: allowed.
+- Fab "unreal-engine" packs can land in `Content/<ListingName>/`, which no rule can
+  recognise by name. Import into `Content/Fab/` or add that folder to `.gitignore`.
+- Not confirmed (engine HLOD build source is not in the Mac install; nothing was run):
+  the folder built HLOD resources are saved to. The check therefore also blocks any
+  `HLOD`-named folder, and the actor-class test catches the actor package wherever it is.
+  Once streaming and HLODs return (roadmap 2), build one and check where the files land.
 
 ## Traps already hit (don't repeat)
 

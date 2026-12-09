@@ -69,6 +69,7 @@ input assets.
 | Flag | Effect |
 | --- | --- |
 | `-AutoPhoto -AutoPhotoDelay=N` | Take one photo after N s (default 12), quit at N+4. The log line `Wilderness photo: <path> at <loc> facing <rot>, FOV, <movement mode>` says where it went. |
+| `-MeasureFps=S` (with `-AutoPhoto`) | After the delay, measure the frame rate for S seconds, log `Wilderness fps: average A, 1% low L, worst frame W ms, ...`, then take the photo. |
 | `-ViewFrom=X,Y,Z,Pitch,Yaw` | Start at that world point (cm), hovering. |
 | `-ViewDrop` | With `-ViewFrom`: fall from there instead, for example into a lake to check swimming. |
 
@@ -97,6 +98,7 @@ Useful views:
 | `Tools/check_fab.py` | Fails if Fab / Megascans content or a built World Partition HLOD is committed (see *Keeping Fab content out of git*). Run it bare for the whole tree, or with `--staged`. Tests: `python3 Tools/test_check_fab.py`. |
 | `Tools/install_hooks.sh` | One-time setup, `sh Tools/install_hooks.sh`: installs a pre-commit hook that runs `check_fab.py --staged`. |
 | `Tools/probe_tetons.py` | Read-only height probe of the saved map. |
+| `Tools/test_views.py` + `view_check.sh` | The five fixed test views (Jenny Lake shore, sagebrush flats, forest edge, alpine lake, Grand Teton slope) and the check that photographs each and logs its frame rate, rendered off-screen at exactly 1920x1080 with vsync off (`Tools/view_check.sh [view]`, about 4 min). Report and per-view game logs in `Saved/ViewCheck/`. "1% low" is the frame rate at the 99th-percentile frame time. |
 | `Tools/build_starter_map.py` | Old flat starter map `/Game/Maps/Wilderness`. The build scripts start the editor on it so Tetons is never loaded while being deleted. |
 | `SourceData/generated/` | Committed (LFS). Rebuild maps from it without the raw download. |
 | `SourceData/raw/` | Git-ignored. The USGS tile `USGS_13_n44w111_20250122.tif` (1/3 arc-second, about 396 MB, public domain, from the USGS National Map downloader). Only needed to re-run `prepare_terrain.py`. |
@@ -198,6 +200,24 @@ clone; all worktrees of a clone share it):
   log lines (`LogPython: Wilderness...`, `LogWildernessBuild`).
 - **Every full map rebuild rewrites about 400 MB of LFS objects.** GitHub LFS
   quota is finite, so don't push map rebuilds casually.
+
+## Frame-rate baseline
+
+`Tools/view_check.sh` on the Apple M5 Max, 2026-12-08, bare terrain (no grass,
+rocks or trees yet), rendered off-screen at 1920x1080 with vsync off. Average fps
+over 10 s, two runs (they differ by under 10%):
+
+| View | Run 1 | Run 2 | 1% low (run 2) |
+|---|---|---|---|
+| jenny_lake_shore | 51.6 | 56.7 | 39.4 |
+| sagebrush_flats | 47.9 | 52.6 | 37.2 |
+| forest_edge | 51.4 | 52.6 | 37.3 |
+| alpine_lake | 61.4 | 60.7 | 40.5 |
+| grand_teton_slope | 71.3 | 70.4 | 44.4 |
+
+Three views are already under the 60 fps target (WILD-F1 E4) before any foliage.
+A 1920x1080 window doesn't fit the MacBook screen (1728x1117 points), so in a
+window the game renders smaller and runs faster than these numbers.
 
 ## Known issues
 

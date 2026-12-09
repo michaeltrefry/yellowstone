@@ -110,4 +110,12 @@ private:
 	FTimerHandle AutoQuitTimer;
 	/** -AutoPhoto ignores move and look input, so a mouse over the window can't spoil the scripted view. */
 	bool bAutoPhoto = false;
+
+	/** -MeasureFps=Seconds (with -AutoPhoto): log the frame rate over that many seconds before the photo. */
+	void StartFpsMeasure();
+	void FinishFpsMeasure();
+	FTimerHandle FpsMeasureTimer;
+	float FpsMeasureSeconds = 0.f;
+	double FpsMeasureStart = -1.0;
+	TArray<float> FpsFrameTimes;
 };

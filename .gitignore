@@ -28,15 +28,15 @@ Content/__ExternalObjects__/Test/
 # Fab / Megascans downloads are not redistributable and this repo is public.
 # Tools/check_fab.py (pre-commit hook) also blocks them. The Fab plugin imports
 # to /Game/Fab; Quixel Bridge used /Game/Megascans and /Game/MSPresets.
-Content/Fab/
-Content/Megascans/
-Content/MSPresets/
-Content/**/Fab/
-Content/**/Megascans/
+**/Content/Fab/
+**/Content/Megascans/
+**/Content/MSPresets/
+**/Content/**/Fab/
+**/Content/**/Megascans/
 # Built World Partition HLODs (meshes and textures derived from those assets)
-Content/**/HLOD/
-Content/**/HLODs/
-Content/**/__HLOD__/
+**/Content/**/HLOD/
+**/Content/**/HLODs/
+**/Content/**/__HLOD__/
 
 # Python tooling
 Tools/.venv/

@@ -128,10 +128,10 @@ clone; all worktrees of a clone share it):
     sh Tools/install_hooks.sh
 
 - `.gitignore` covers `Content/Fab/` (where the Fab plugin imports), `Content/Megascans/`,
-  `Content/MSPresets/` and any `HLOD` / `HLODs` / `__HLOD__` folder under `Content/`.
+  `Content/MSPresets/` (also inside a plugin's `Content/`) and any `HLOD` / `HLODs` / `__HLOD__` folder under a `Content/`.
 - The hook goes in the shared `.git/hooks`, not `core.hooksPath`, so the Git LFS hooks
   keep running. It refuses a commit that stages a file under those folders, or a
-  `.uasset` / `.umap` whose name table has the class `WorldPartitionHLOD` or `HLODProxy`.
+  `.uasset` / `.umap` whose name table has the class `WorldPartitionHLOD` (the built HLOD actor), `HLODActorExternalResources` (its separate resources package with the meshes, materials and textures) or `HLODProxy`. Unstage both HLOD packages if it trips.
   The check reads the real bytes through the LFS object store (the staged blob is only a
   pointer). The HLOD *layer* assets (`Tetons_HLODLayer_*`) are class `HLODLayer`: allowed.
 - Fab "unreal-engine" packs can land in `Content/<ListingName>/`, which no rule can

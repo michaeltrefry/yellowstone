@@ -80,6 +80,20 @@ class CheckFab(unittest.TestCase):
         self.add("Content/X/a.uasset", name_table("HLODProxy"))
         self.assertEqual(len(check_fab.check(self.root)), 1)
 
+    def test_hlod_external_resources_fails(self):
+        self.add_lfs("Content/Maps/Tetons/Res.uasset", name_table("HLODActorExternalResources", "StaticMesh"))
+        problems = check_fab.check(self.root)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("HLODActorExternalResources", problems[0])
+
+    def test_plugin_content_root(self):
+        self.add("Plugins/Foo/Content/Fab/a.uasset", b"x")
+        self.add("Plugins/Foo/Content/Megascans/b.txt", b"x")
+        self.add("Plugins/Foo/Content/Maps/HLOD/c.uasset", b"x")
+        self.add("Plugins/Foo/Content/Ok/d.uasset", b"x")
+        self.add("Plugins/Fab/Source/e.cpp", b"x")
+        self.assertEqual(len(check_fab.check(self.root)), 3)
+
     def test_missing_lfs_object_fails_closed(self):
         self.add("Content/X/a.uasset",
                  b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"0" * 64 + b"\nsize 5\n")

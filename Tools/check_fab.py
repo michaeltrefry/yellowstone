@@ -12,7 +12,7 @@ Exit status 0 = clean, 1 = violation (or a file that could not be verified).
 Standard library only. Install the hook with `sh Tools/install_hooks.sh`.
 
 What counts as a violation:
-  1. Path: any directory under Content/ named Fab, Megascans or MSPresets (the
+  1. Path: any directory under a Content/ root (the project's or a plugin's) named Fab, Megascans or MSPresets (the
      Fab plugin imports to /Game/Fab; Quixel Bridge used /Game/Megascans and
      /Game/MSPresets), or named HLOD / HLODs / __HLOD__ (where built HLOD
      resources may be saved; see docs/HANDOFF.md).
@@ -34,7 +34,7 @@ HLOD_DIRS = {"hlod", "hlods", "__hlod__"}
 # FName entries in a package's name table are an int32 length (including the
 # terminating NUL) followed by the ANSI characters, so the length prefix makes
 # this an exact-name match: "WorldPartitionHLODSourceActors" does not hit.
-HLOD_CLASS_NAMES = ("WorldPartitionHLOD", "HLODProxy")
+HLOD_CLASS_NAMES = ("WorldPartitionHLOD", "HLODActorExternalResources", "HLODProxy")
 HLOD_NEEDLES = {
     n: struct.pack("<i", len(n) + 1) + n.encode("ascii") + b"\x00" for n in HLOD_CLASS_NAMES
 }
@@ -57,9 +57,11 @@ def list_files(root, staged):
 
 def path_violation(path):
     parts = path.replace("\\", "/").split("/")
-    if parts[0].lower() != "content":
+    # any Content root: Content/ or Plugins/<name>/Content/
+    roots = [i for i, d in enumerate(parts[:-1]) if d.lower() == "content"]
+    if not roots:
         return None
-    for d in parts[1:-1]:
+    for d in parts[roots[0] + 1:-1]:
         if d.lower() in FAB_DIRS:
             return "is under a Fab / Megascans folder (%s/)" % d
         if d.lower() in HLOD_DIRS:
@@ -130,7 +132,7 @@ def main(argv):
         print("check_fab: Fab / HLOD content must not be committed (public repo, E1):", file=sys.stderr)
         for p in problems:
             print("  " + p, file=sys.stderr)
-        print("Unstage them (git restore --staged <path>) and add the folder to .gitignore.", file=sys.stderr)
+        print("Unstage every HLOD package (the actor and its resources) and Fab file: git restore --staged <path>; add the folder to .gitignore.", file=sys.stderr)
         return 1
     print("check_fab: ok (%s)" % ("staged files" if staged else "all tracked files"))
     return 0

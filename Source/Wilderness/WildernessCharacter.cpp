@@ -21,6 +21,9 @@
 #include "UnrealClient.h"
 #include "WildernessLake.h"
 #include "WildernessMovementComponent.h"
+#include "WorldPartition/WorldPartition.h"
+#include "WorldPartition/WorldPartitionRuntimeCell.h"
+#include "WorldPartition/WorldPartitionSubsystem.h"
 
 namespace
 {
@@ -106,15 +109,19 @@ void AWildernessCharacter::BeginPlay()
 			C->SetControlRotation(View);
 		}
 		bAwaitingGround = false;
+		bAwaitingView = true;
 		// -ViewDrop: fall from there instead (e.g. into a lake, to check swimming).
-		GetCharacterMovement()->SetMovementMode(FParse::Param(FCommandLine::Get(), TEXT("ViewDrop")) ? MOVE_Falling : MOVE_Flying);
+		ViewMovementMode = FParse::Param(FCommandLine::Get(), TEXT("ViewDrop")) ? MOVE_Falling : MOVE_Flying;
 	}
 	else
 	{
-		// Don't fall until the terrain under the spawn point exists (it may stream in late).
 		bAwaitingGround = true;
-		GetCharacterMovement()->SetMovementMode(MOVE_None);
 	}
+	// Don't fall (or fly) until the world around the spawn point has streamed in (Tick).
+	GetCharacterMovement()->SetMovementMode(MOVE_None);
+	StreamingWaitStart = GetWorld()->GetTimeSeconds();
+	UE_LOG(LogTemp, Display, TEXT("Wilderness: spawn at %s (Z=%.0f); the world around it has %s streamed in"),
+		*GetActorLocation().ToString(), GetActorLocation().Z, IsWorldLoadedAround(GetActorLocation()) ? TEXT("already") : TEXT("not yet"));
 
 	if (GEngine && IsLocallyControlled())
 	{
@@ -360,26 +367,55 @@ void AWildernessCharacter::CapturePhoto()
 	PhotoSavedMessageUntil = GetWorld()->GetTimeSeconds() + 2.5f;
 }
 
+bool AWildernessCharacter::IsWorldLoadedAround(const FVector& Location) const
+{
+	const UWorld* World = GetWorld();
+	const UWorldPartition* WorldPartition = World->GetWorldPartition();
+	const UWorldPartitionSubsystem* Streaming = World->GetSubsystem<UWorldPartitionSubsystem>();
+	if (!WorldPartition || !WorldPartition->IsStreamingEnabled() || !Streaming)
+	{
+		return true;
+	}
+	FWorldPartitionStreamingQuerySource Query(Location);
+	Query.bUseGridLoadingRange = false;
+	Query.Radius = SpawnStreamingRadius;
+	return Streaming->IsStreamingCompleted(EWorldPartitionRuntimeCellState::Activated, {Query}, false);
+}
+
+double AWildernessCharacter::GroundBelow(const FVector& Location, FString& OutWhat) const
+{
+	// Search the whole column so a player who fell below the terrain lands back on top.
+	const FVector Top(Location.X, Location.Y, 1000000.0);
+	const FVector Bottom(Location.X, Location.Y, -1000000.0);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(SettleOnGround), false, this);
+	FHitResult Hit;
+	if (!GetWorld()->LineTraceSingleByObjectType(Hit, Top, Bottom, FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+	{
+		return NAN;
+	}
+	OutWhat = Hit.GetActor() ? Hit.GetActor()->GetActorNameOrLabel() : FString(TEXT("?"));
+	return Hit.ImpactPoint.Z;
+}
+
 void AWildernessCharacter::SettleOnGround()
 {
 	const FVector Loc = GetActorLocation();
-	// Search the whole column so a player who fell below the terrain lands back on top.
-	const FVector Top(Loc.X, Loc.Y, 1000000.0);
-	const FVector Bottom(Loc.X, Loc.Y, -1000000.0);
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(SettleOnGround), false, this);
-	FHitResult Hit;
-	if (GetWorld()->LineTraceSingleByObjectType(Hit, Top, Bottom, FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+	FString What;
+	const double GroundZ = IsWorldLoadedAround(Loc) ? GroundBelow(Loc, What) : NAN;
+	if (FMath::IsNaN(GroundZ))
 	{
-		const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-		SetActorLocation(Hit.ImpactPoint + FVector(0.0, 0.0, HalfHeight + 5.0), false, nullptr, ETeleportType::TeleportPhysics);
-		GetCharacterMovement()->SetMovementMode(MOVE_Walking);
-		bAwaitingGround = false;
-		UE_LOG(LogTemp, Display, TEXT("Wilderness: settled on ground at %s"), *GetActorLocation().ToString());
+		if (GEngine)
+		{
+			GEngine->AddOnScreenDebugMessage(OverlayKeySaved, 0.f, FColor::White, TEXT("Loading terrain..."));
+		}
+		return;
 	}
-	else if (GEngine)
-	{
-		GEngine->AddOnScreenDebugMessage(OverlayKeySaved, 0.f, FColor::White, TEXT("Loading terrain..."));
-	}
+	const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	SetActorLocation(FVector(Loc.X, Loc.Y, GroundZ + HalfHeight + 5.0), false, nullptr, ETeleportType::TeleportPhysics);
+	GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+	bAwaitingGround = false;
+	UE_LOG(LogTemp, Display, TEXT("Wilderness: spawn Z=%.0f, ground hit Z=%.0f (%s) after %.1f s of streaming; settled at %s"),
+		Loc.Z, GroundZ, *What, GetWorld()->GetTimeSeconds() - StreamingWaitStart, *GetActorLocation().ToString());
 }
 
 void AWildernessCharacter::UpdateFocus()
@@ -492,10 +528,20 @@ void AWildernessCharacter::Tick(float DeltaSeconds)
 		UE_LOG(LogTemp, Warning, TEXT("Wilderness: fell out of the world at %s"), *GetActorLocation().ToString());
 		bAwaitingGround = true;
 		GetCharacterMovement()->SetMovementMode(MOVE_None);
+		StreamingWaitStart = GetWorld()->GetTimeSeconds();
 	}
 	if (bAwaitingGround)
 	{
 		SettleOnGround();
+	}
+	else if (bAwaitingView && IsWorldLoadedAround(GetActorLocation()))
+	{
+		bAwaitingView = false;
+		GetCharacterMovement()->SetMovementMode(ViewMovementMode);
+		FString What;
+		const double GroundZ = GroundBelow(GetActorLocation(), What);
+		UE_LOG(LogTemp, Display, TEXT("Wilderness: view Z=%.0f, ground hit Z=%.0f (%s) after %.1f s of streaming"),
+			GetActorLocation().Z, GroundZ, *What, GetWorld()->GetTimeSeconds() - StreamingWaitStart);
 	}
 
 	if (!FMath::IsNearlyEqual(Camera->FieldOfView, TargetFOV, 0.01f))

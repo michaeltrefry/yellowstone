@@ -57,12 +57,14 @@ FIX_ROOT = "/Game/FabUsageFixes"
 NEAR_END_M = 55.0
 # Saplings stand under the canopy: they stop drawing here and get no far mesh.
 SAPLING_END_M = 35.0
-# Far meshes draw out to here: past the map's diagonal, so the whole map. Beyond
-# FAR_THIN_M only FAR_THIN_KEEP of them still draw: there a tree is a few pixels tall, and
-# drawing every one cost several ms at views over the valley.
+# Far meshes draw out to here: past the map's diagonal, so the whole map (in practice a
+# cell stops drawing once it streams out, and its HLOD takes over; Tools/streaming.py).
+# Beyond FAR_THIN_M only FAR_THIN_KEEP of them still draw. Without streaming that thinning
+# saved several ms over the valley; with it every billboard draws (KEEP 1.0), so the forest
+# is as dense up close as in the HLODs past it.
 FAR_END_M = 30000.0
 FAR_THIN_M = 800.0
-FAR_THIN_KEEP = 0.2
+FAR_THIN_KEEP = 1.0
 WPO_DISABLE_M = 45.0
 KIND_SETTINGS = {
     "lodgepole_pine": dict(cull_m=0, shadow=True, trunk_cm=(18.0, 400.0)),
@@ -344,8 +346,10 @@ def save_own_packages():
 
 
 def delete_existing():
+    import streaming
     sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
-    old = [a for a in sub.get_all_level_actors() if TAG in [str(t) for t in a.tags]]
+    # With streaming on, the editor loads none of the cells by itself.
+    old = [a for a in streaming.load_all_actors() if TAG in [str(t) for t in a.tags]]
     for a in old:
         sub.destroy_actor(a)
     log(f"removed {len(old)} old nature cell(s)")
@@ -412,6 +416,8 @@ def main():
     if os.environ.get("NATURE_REGION"):
         region = tuple(float(v) for v in os.environ["NATURE_REGION"].split(","))
     build(landscapes[0], region, meshes)
+    import streaming
+    streaming.configure()
     if not save_own_packages():
         raise RuntimeError("save failed")
     log(f"saved {map_path}")

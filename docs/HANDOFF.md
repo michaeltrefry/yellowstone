@@ -1,4 +1,4 @@
-# Handoff — 2026-12-08
+# Handoff — 2026-12-09
 
 Started on a Windows box (UE 5.8.4, RTX GPU). Work now continues on the user's
 Mac (Apple M5 Max), their primary machine: it builds and runs there on Metal SM6
@@ -13,8 +13,9 @@ with hardware ray tracing, Lumen and Nanite (see *Mac notes*).
   Moran, Jenny / Leigh / String Lakes and the south end of Jackson Lake.
   - 8129² vertices at 2.5 m spacing, Z scale 432.82.
   - World Z = (elevation − 2000 m) × 100.
-  - World Partition, with streaming **off**: the whole terrain stays loaded, which
-    is about 260 MB of heightmap.
+  - World Partition with streaming **on** for the forests and rocks only (see
+    *Streaming and HLODs*). The whole terrain stays loaded (about 260 MB of heightmap),
+    so distant peaks always show and the ground is always under the player.
 - **Terrain material.** `M_TetonTerrain` is a procedural Custom HLSL node: sage,
   meadow and dirt below; rock on steep ground and above about 2950 m; snow above
   about 3050 m on gentler slopes. There are no textures yet.
@@ -85,7 +86,7 @@ Useful views:
 | Path | What |
 | --- | --- |
 | `Source/Wilderness/` | Runtime: character, movement/swimming, lake actor, game mode. Headers at the module root (exported via `PublicIncludePaths`). |
-| `Source/WildernessEditor/` | `UWildernessBuildLibrary`, called from Python as `unreal.WildernessBuildLibrary`. It covers landscape import from .r16, streaming toggle, height sampling, mesh lake surfaces, and Water-plugin lakes and their waves. |
+| `Source/WildernessEditor/` | `UWildernessBuildLibrary`, called from Python as `unreal.WildernessBuildLibrary`. It covers landscape import from .r16, streaming toggle and streaming grid with HLOD setup, height sampling, mesh lake surfaces, and Water-plugin lakes and their waves. |
 | `Tools/prepare_terrain.py` | DEM GeoTIFF → `SourceData/generated/` (heightmap .r16, `teton_terrain.json` with landmarks and lake outlines, preview PNG). Finds lakes as hydro-flattened areas and carves their beds. |
 | `Tools/prepare_vegetation.py` | LANDFIRE 2025 vegetation type map (30 m) → `SourceData/generated/teton_vegetation.png` (class map on the landscape grid, 10 m cells), `teton_vegetation.json` (legend, grid mapping, EVT → class table, lake check) and two preview PNGs. Fetches its two source files on the first run. See *Vegetation map*. |
 | `Tools/make_test_heightmap.py` | 1/8-scale heightmap for quick tests. |
@@ -101,6 +102,8 @@ Useful views:
 | `Tools/nature_placement.py` | Where every tree and rock goes (plain Python, numpy + Pillow) → `Saved/Nature/placement.bin`; `--check-lakes` counts built instances inside lake outlines. Tests: `python3 Tools/test_nature_placement.py`. See *Forests and rocks*. |
 | `Tools/build_nature.py` + `build_nature.sh` | Builds the forests and rocks into the open map from `placement.bin` (called by `build_tetons.py`; the .sh rebuilds only the nature of the saved map, about 3 min). |
 | `Tools/check_nature.py` + `check_nature.sh` | Read-only check of the saved map's forests and rocks: counts, collision test, lake count. |
+| `Tools/streaming.py` + `streaming.sh` | World Partition streaming setup (grid, loading range, HLOD layer, which actors stream). `build_tetons.py` and `build_nature.py` call it; the .sh applies it to a saved map without rebuilding. See *Streaming and HLODs*. |
+| `Tools/build_hlods.sh` | Builds the map's HLODs locally (about 4 min). Run after every map or nature build, and once in a fresh clone. `build_tetons.sh` / `.ps1` run it at the end. |
 | `Tools/install_hooks.sh` | One-time setup, `sh Tools/install_hooks.sh`: installs a pre-commit hook that runs `check_fab.py --staged`. |
 | `Tools/probe_tetons.py` | Read-only height probe of the saved map. |
 | `Tools/test_views.py` + `view_check.sh` | The five fixed test views (Jenny Lake shore, sagebrush flats, forest edge, alpine lake, Grand Teton slope) and the check that photographs each and logs its frame rate, rendered off-screen at exactly 1920x1080 with vsync off (`Tools/view_check.sh [view]`, about 4 min). Report and per-view game logs in `Saved/ViewCheck/`. "1% low" is the frame rate at the 99th-percentile frame time. `EXTRA_CMDS='cvar value,...'` appends console commands to the run, to A/B a setting without editing config (`WARMUP` / `MEASURE` set the seconds). |
@@ -199,8 +202,8 @@ placed from the vegetation map, the terrain's slope and height, and the lake out
 Why this and not PCG: the placement is ordinary, unit-tested Python that reads the same
 PNG and JSON as the rest of the pipeline and runs in seconds, and its output is a plain
 file anyone can inspect. The result is still partitioned: World Partition saves each cell
-as its own external actor, so when streaming returns (WILD-7) the cells stream and get
-HLODs like any other actor. A PCG graph would be a binary asset in git, would need the
+as its own external actor, so the cells stream and get HLODs like any other actor (see
+*Streaming and HLODs*). A PCG graph would be a binary asset in git, would need the
 class map imported as a texture, and would regenerate on load or need its own bake step.
 
 **Rules and densities** (full map: `python3 Tools/nature_placement.py` prints the counts):
@@ -232,8 +235,9 @@ off the colliders whose mesh did not load.
 **Near and far.** Full-size pines (and the spruce that use them) switch to the pack's
 billboard meshes beyond `NEAR_END_M` (55 m); saplings of tree kinds stop drawing at
 `SAPLING_END_M` (35 m) and get no billboard; boulders, scree and cliff rock stop at their
-`cull_m`. Past `FAR_THIN_M` (800 m) only `FAR_THIN_KEEP` (20%) of the billboards still draw,
-picked by a hash of position so the same trees stay. Every component with an end distance
+`cull_m`. Every billboard draws until its cell streams out (`FAR_THIN_KEEP` = 1.0); before
+streaming (WILD-6) only 20% of them drew past `FAR_THIN_M` (800 m), picked by a hash of
+position, to save frame time. Every component with an end distance
 also gets a component cull distance of that plus ¾ of a cell. Settings are at the top of
 `build_nature.py`. Every visual is a hierarchical instanced mesh: a plain instanced
 mesh drawn without Nanite ignores the per-instance cull distances (see *Traps*). The trees
@@ -247,7 +251,8 @@ at 4; needles read slightly lighter.
 - Full map rebuild: `Tools/build_tetons.sh` runs the placement first and builds the
   nature at the end (`build_tetons.ps1` likewise).
 - Nature only, keeping terrain, sky and lakes: `Tools/build_nature.sh` (about 3 min; it
-  rewrites the nature cells' external actors, roughly 600 MB of LFS data).
+  rewrites the nature cells' external actors, roughly 600 MB of LFS data). Then rebuild
+  the HLODs: `Tools/build_hlods.sh`.
   `NATURE_KINDS=boulders,scree` builds only those kinds, `NATURE_REGION=xmin,xmax,ymin,ymax`
   (cm) only that area, for quick tests; neither is for a committed build.
 - `Tools/check_nature.sh`: read-only check of the saved map. It logs the instance count of
@@ -265,6 +270,51 @@ at 4; needles read slightly lighter.
   lake assets) stay uncommitted: commit only code, tools, config and docs. The map is
   rebuilt and committed once, in the feature's final commit (for the ground-cover feature,
   WILD-8), so the LFS data is written once.
+
+## Streaming and HLODs (WILD-7)
+
+**What streams.** Only the 245 nature cells. `Tools/streaming.py` sets the map's World
+Partition grid to 1270 m cells (one per nature cell) loaded within 1.5 km of the player
+(`LOADING_RANGE_M`), and makes every other actor (terrain proxies, lakes, sky) always
+loaded. A cell past that range shows as its HLOD: one Nanite mesh merged from the cell's
+tree billboards, keeping their own materials, plus its aspens as instances (too detailed
+to merge). Colliders, full-size trees, saplings and rocks are left out of the HLODs; they
+stop drawing well inside 1.5 km anyway. The HLOD layer is the map's own
+`Tetons_HLODLayer_Merged`, set to *Merged Mesh*; the HLOD grid uses 2540 m cells loaded
+everywhere (32 km). Instances in the scene drop from about 3.2 million to the cells near
+the player plus 223 HLODs.
+
+**Build the HLODs locally; never commit them.** They are made from Fab meshes (E1), so
+they are not in git, and a fresh clone has none:
+
+    Tools/build_hlods.sh                  # after cloning, and after every map or nature build
+    Tools/build_hlods.sh -DeleteHLODs     # remove them
+
+It takes about 4 minutes and needs a GPU (no `-nullrhi`). `build_tetons.sh` / `.ps1` run it
+at the end; `build_nature.sh` and `streaming.sh` do not, so run it after them. Without
+HLODs the map still opens and plays, with no forest past 1.5 km.
+
+**Where they land.** Each HLOD is an external actor package under
+`Content/__ExternalActors__/Maps/Tetons/<x>/<xx>/`, among the map's other actors, with
+its merged mesh inside the same package; the build
+also adds two actor-folder packages under `__ExternalObjects__`. The names are hashes, so
+`.gitignore` cannot match them: after a build `git status` lists about 223 untracked
+`.uasset` files there. `Tools/check_fab.py` rejects them by class (`WorldPartitionHLOD`),
+so the pre-commit hook stops them; when committing a rebuilt map (WILD-8), stage the map's
+own packages and leave these out.
+
+**Spawning.** The player is held without gravity (`MOVE_None`) until World Partition
+reports every cell within 50 m of the spawn point loaded and activated
+(`AWildernessCharacter::IsWorldLoadedAround`, a `UWorldPartitionSubsystem::IsStreamingCompleted`
+query), then set on the ground; a `-ViewFrom` view waits the same way before it flies or
+drops. Both log `Wilderness: spawn ...` and `Wilderness: view ... ground hit Z=...`
+(`LogTemp`, Display). The collision guard (`UWildernessNatureCollision`) runs at each
+cell's BeginPlay, so also for cells that stream in later.
+
+**On a Mac.** Of the HLOD types, only *Instancing* and *Merged Mesh* build: *Approximated
+Mesh* needs the GeometryProcessingAdapters module, which ships for Windows only (the
+builder crashes with a null access in `UHLODBuilder::Build`), and *Simplified Mesh* needs
+the ProxyLOD plugin, also missing ("No mesh reduction module available").
 
 ## Mac notes
 
@@ -313,10 +363,10 @@ clone; all worktrees of a clone share it):
 - **Adding our own top-level `Content/` folder:** add its lowercase name to
   `OWN_CONTENT_DIRS` and a `!/Content/<Folder>/` line to `.gitignore` in the same commit
   (`Tools/test_nature_assets.py` checks the two lists match).
-- Not confirmed (engine HLOD build source is not in the Mac install; nothing was run):
-  the folder built HLOD resources are saved to. The check therefore also blocks any
-  `HLOD`-named folder, and the actor-class test catches the actor package wherever it is.
-  Once streaming and HLODs return (roadmap 2), build one and check where the files land.
+- Built HLODs (WILD-7) land as actor packages under `Content/__ExternalActors__/` with
+  hashed names, the merged mesh inside (see *Streaming and HLODs*), so no `.gitignore` line
+  can match them; the actor-class test is what keeps them out. The `HLOD`-named folder rule
+  stays for the other place the engine can save HLOD resources.
 
 ## Traps already hit (don't repeat)
 
@@ -325,8 +375,16 @@ clone; all worktrees of a clone share it):
   `ForceUpdateLayersContent`. `build_tetons.py` checks Grand Teton, Mount Moran
   and the Jenny shore against the DEM, before and after the save.
 - **Streaming.** With World Partition streaming on, the player spawned before the
-  terrain streamed in and fell through it. Streaming stays off until foliage and
-  HLODs arrive. When it comes back, use long loading ranges and HLODs.
+  terrain streamed in and fell through it. Now the terrain is always loaded and the
+  player waits for the cells around the spawn point (see *Streaming and HLODs*).
+- **HLOD setups made from code** (`UWildernessBuildLibrary::SetStreamingGrid`). The HLOD
+  partition copied from the main partition keeps the main partition's name; unless it is
+  renamed to the setup's name, every HLOD actor gets the invalid grid
+  `MainPartition:MainPartition` ("has an invalid runtime grid" in the editor log) and never
+  streams in, so the game shows no far forest though the build succeeded.
+- **Opening a streamed map from a script.** The editor loads none of the streamed actors,
+  so `get_all_level_actors()` misses the nature cells; call `streaming.load_all_actors()`
+  first (`build_nature.py` and `check_nature.py` do).
 - **Water-plugin lakes from code** (all handled in
   `UWildernessBuildLibrary::CreateWaterBodyLake`):
   - Spawn through the plugin's actor factory, not `SpawnActor`, or the lake has
@@ -396,6 +454,24 @@ clone; all worktrees of a clone share it):
 `Tools/view_check.sh` on the Apple M5 Max, rendered off-screen at 1920x1080 with vsync
 off. Average fps over 10 s.
 
+**With streaming and HLODs (WILD-7, 2026-12-09), two runs.** Forests and rocks as in
+WILD-6 but every billboard drawn (no thinning), cells streamed within 1.5 km, merged-
+billboard HLODs past that. Each run started once the 1-minute load had stayed under 8 for
+30 s; run 1 started at 6.8 and ended at 7.7, run 2 ran at 6.4–9.2 (median 8.0).
+
+| View | Run 1 | Run 2 | 1% low (run 1 / run 2) |
+|---|---|---|---|
+| jenny_lake_shore | 65.5 | 66.1 | 50.8 / 51.1 |
+| sagebrush_flats | 61.9 | 62.7 | 48.9 / 49.8 |
+| forest_edge | 64.8 | 66.9 | 50.3 / 52.1 |
+| alpine_lake | 75.0 | 83.9 | 56.1 / 62.1 |
+| grand_teton_slope | 89.7 | 98.9 | 61.5 / 69.8 |
+
+Reports: `Saved/ViewCheck/20261209_140616.txt` and `20261209_141530.txt`. Every view is
+over 60 fps in both runs, which closes WILD-6's frame-rate criterion. sagebrush_flats has
+the least headroom (about 2 fps), so check it first after adding ground cover. Without
+the packs and HLODs (E3), sagebrush_flats and forest_edge ran at 82 and 80 fps (3 s each).
+
 **With forests and rocks (WILD-6, 2026-12-09), two runs.** The machine was shared with
 other busy sessions: the 1-minute load was 7–10 at the start of each run and rose to
 9–13 during it. Treat the 1% lows of run 2 (160 ms hitches) as interference.
@@ -410,10 +486,10 @@ other busy sessions: the 1-minute load was 7–10 at the start of each run and r
 
 Reports: `Saved/ViewCheck/20261209_123750.txt` and `20261209_124700.txt` (measured before
 the placement grid was extended to the map's east and south edges, which adds a strip of
-instances there). **WILD-6's frame-rate criterion (60 fps at every view, two runs) is
-open:** it is not met at sagebrush_flats and forest_edge, and only in one run at
-jenny_lake_shore. The user decided against thinning the forest further; WILD-6 stays open
-until WILD-7 (streaming and HLODs) brings these views to 60 fps. What the trees cost, measured at forest_edge: hiding the Nanite meshes
+instances there). At the time WILD-6's frame-rate criterion (60 fps at every view, two runs) was not met
+at sagebrush_flats and forest_edge, and only in one run at jenny_lake_shore; the user
+decided against thinning the forest further, and WILD-7 (above) met it with streaming and
+HLODs. What the trees cost, measured at forest_edge: hiding the Nanite meshes
 (`showflag.NaniteMeshes 0`) raises it from about 57 to 74 fps; hiding the non-Nanite
 rocks changes nothing; turning off virtual shadow maps, `r.Nanite.MaxPixelsPerEdge=8`,
 `r.ViewDistanceScale=0.3` or `r.SceneCulling=0` change nothing. The scene holds 3.2 million
@@ -520,9 +596,8 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 - **Billboard top cards.** The lodgepole billboards include a horizontal card; from the
   ground, trees just past 55 m (where the billboards take over) sometimes show it as a
   flat plate in the crown. A longer `NEAR_END_M` hides it but costs frame time.
-- **Thin distant forest.** Past 800 m only 20% of the trees still draw (see *Frame
-  rate*), so far slopes read as scattered trees rather than closed forest. HLODs (WILD-7)
-  are the proper fix.
+- **Far forest is billboards.** Past 1.5 km the forest is the cells' merged billboards
+  (HLODs), so the same cards show from every side; at that distance a tree is a few pixels.
 - **Engelmann spruce looks like lodgepole pine** until a static spruce pack is added.
 - **Photos.** Captures are at window resolution. A high-res option
   (`HighResShot`-style) is still to do.
@@ -540,7 +615,7 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 2. **Ground cover and forests.**
    - Forests and rocks are placed (WILD-6, see *Forests and rocks*). Still to do:
      terrain textures, grass and sagebrush (WILD-5).
-   - Re-enable streaming with HLODs.
+   - ~~Re-enable streaming with HLODs.~~ Done (WILD-7, see *Streaming and HLODs*).
    - Fab / Megascans assets are the natural source, but the repo is public. Decide
      with the user whether to make it private, or keep those assets out of git.
 3. **Rivers and streams.** The Snake River, Cottonwood Creek, and the cascades

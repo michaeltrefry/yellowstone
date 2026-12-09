@@ -3,6 +3,8 @@
 #include "ActorFactories/ActorFactory.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "CompGeom/PolygonTriangulation.h"
+#include "Components/HierarchicalInstancedStaticMeshComponent.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Editor.h"
 #include "Engine/StaticMesh.h"
@@ -396,6 +398,169 @@ UGerstnerWaterWaves* UWildernessBuildLibrary::SetGerstnerWaves(AWaterBody* Water
 	UE_LOG(LogWildernessBuild, Display, TEXT("Gerstner waves on %s: %d waves, max height %.1f cm"),
 		*WaterBody->GetActorLabel(), Waves->GetGerstnerWaves().Num(), Waves->GetMaxWaveHeight());
 	return Waves;
+}
+
+AActor* UWildernessBuildLibrary::SpawnEmptyActor(const FString& Label, FVector Location)
+{
+	UWorld* World = EditorWorld();
+	if (!World)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("No editor world"));
+		return nullptr;
+	}
+	AActor* Actor = World->SpawnActor<AActor>(Location, FRotator::ZeroRotator);
+	if (!Actor)
+	{
+		return nullptr;
+	}
+	USceneComponent* Root = NewObject<USceneComponent>(Actor, TEXT("Root"), RF_Transactional);
+	Root->SetMobility(EComponentMobility::Static);
+	Actor->SetRootComponent(Root);
+	Actor->AddInstanceComponent(Root);
+	Root->SetWorldLocation(Location);
+	Root->RegisterComponent();
+	Actor->SetActorLabel(Label);
+	return Actor;
+}
+
+UPrimitiveComponent* UWildernessBuildLibrary::AddMeshInstances(AActor* Actor, UObject* Mesh,
+	const TArray<FTransform>& Transforms, ALandscape* Ground, const TArray<FVector2D>& GroundAt)
+{
+	if (GroundAt.Num() > 0 && GroundAt.Num() != Transforms.Num())
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("AddMeshInstances: %d ground points for %d transforms"), GroundAt.Num(),
+			Transforms.Num());
+		return nullptr;
+	}
+	if (!Actor || !Mesh || !Actor->GetRootComponent())
+	{
+		return nullptr;
+	}
+
+	TArray<FTransform> Placed = Transforms;
+	if (ULandscapeInfo* Info = Ground ? Ground->GetLandscapeInfo() : nullptr)
+	{
+		// One bounds test per proxy instead of a height query against every proxy.
+		TArray<TPair<FBox, ALandscapeProxy*>> Proxies;
+		Info->ForEachLandscapeProxy([&Proxies](ALandscapeProxy* Proxy)
+		{
+			Proxies.Emplace(Proxy->GetComponentsBoundingBox(), Proxy);
+			return true;
+		});
+		int32 Missed = 0;
+		for (int32 Index = 0; Index < Placed.Num(); ++Index)
+		{
+			FTransform& T = Placed[Index];
+			FVector P = T.GetLocation();
+			const FVector2D At = GroundAt.Num() > 0 ? GroundAt[Index] : FVector2D(P.X, P.Y);
+			TOptional<float> H;
+			for (const TPair<FBox, ALandscapeProxy*>& Proxy : Proxies)
+			{
+				if (At.X >= Proxy.Key.Min.X && At.X <= Proxy.Key.Max.X && At.Y >= Proxy.Key.Min.Y && At.Y <= Proxy.Key.Max.Y)
+				{
+					H = Proxy.Value->GetHeightAtLocation(FVector(At.X, At.Y, 0.0));
+					if (H.IsSet())
+					{
+						break;
+					}
+				}
+			}
+			Missed += H.IsSet() ? 0 : 1;
+			P.Z += H.Get(0.0f);
+			T.SetLocation(P);
+		}
+		if (Missed > 0)
+		{
+			UE_LOG(LogWildernessBuild, Warning, TEXT("%d of %d instances of %s found no terrain"), Missed, Placed.Num(),
+				*Mesh->GetName());
+		}
+	}
+
+	// The component sits at the actor's origin, so world transforms become relative ones.
+	const FTransform ToLocal = Actor->GetActorTransform().Inverse();
+	for (FTransform& T : Placed)
+	{
+		T = T * ToLocal;
+	}
+
+	const FName Name = MakeUniqueObjectName(Actor, UPrimitiveComponent::StaticClass(), Mesh->GetFName());
+	UPrimitiveComponent* Result = nullptr;
+	if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Mesh))
+	{
+		// Always hierarchical: drawn without Nanite (a Nanite mesh with bDisallowNanite set), a plain
+		// instanced static mesh ignores the per-instance start and end cull distances (only the HISM
+		// and Nanite scene proxies apply them), and non-Nanite meshes need the hierarchy for LOD.
+		UHierarchicalInstancedStaticMeshComponent* Component =
+			NewObject<UHierarchicalInstancedStaticMeshComponent>(Actor, Name, RF_Transactional);
+		Component->SetMobility(EComponentMobility::Static);
+		Component->SetStaticMesh(StaticMesh);
+		Component->AddInstances(Placed, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/false, /*bUpdateNavigation=*/false);
+		Result = Component;
+	}
+	else if (USkinnedAsset* Skinned = Cast<USkinnedAsset>(Mesh))
+	{
+		UInstancedSkinnedMeshComponent* Component = NewObject<UInstancedSkinnedMeshComponent>(Actor, Name, RF_Transactional);
+		Component->SetMobility(EComponentMobility::Static);
+		Component->SetSkinnedAssetAndUpdate(Skinned);
+		// No animation is played: without a tick the game thread never updates them.
+		Component->PrimaryComponentTick.bStartWithTickEnabled = false;
+		TArray<int32> AnimationIndices;
+		AnimationIndices.Init(0, Placed.Num());
+		Component->AddInstances(Placed, AnimationIndices, /*bShouldReturnIds=*/false, /*bWorldSpace=*/false);
+		Result = Component;
+	}
+	else
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s is neither a static mesh nor a skinned asset"), *Mesh->GetPathName());
+		return nullptr;
+	}
+	Result->SetupAttachment(Actor->GetRootComponent());
+	Actor->AddInstanceComponent(Result);
+	return Result;
+}
+
+void UWildernessBuildLibrary::RegisterInstances(UPrimitiveComponent* Component)
+{
+	if (!Component)
+	{
+		return;
+	}
+	Component->RegisterComponent();
+	if (UHierarchicalInstancedStaticMeshComponent* Hism = Cast<UHierarchicalInstancedStaticMeshComponent>(Component))
+	{
+		Hism->BuildTreeIfOutdated(/*Async=*/false, /*ForceUpdate=*/true);
+	}
+}
+
+TArray<FVector> UWildernessBuildLibrary::GetInstanceLocations(UPrimitiveComponent* Component)
+{
+	TArray<FVector> Locations;
+	if (const UInstancedStaticMeshComponent* Ism = Cast<UInstancedStaticMeshComponent>(Component))
+	{
+		Locations.Reserve(Ism->GetInstanceCount());
+		for (int32 i = 0; i < Ism->GetInstanceCount(); ++i)
+		{
+			FTransform T;
+			Ism->GetInstanceTransform(i, T, /*bWorldSpace=*/true);
+			Locations.Add(T.GetLocation());
+		}
+	}
+	else if (const UInstancedSkinnedMeshComponent* Iskm = Cast<UInstancedSkinnedMeshComponent>(Component))
+	{
+		// The instance array is protected; read it through reflection.
+		const FArrayProperty* Prop = FindFProperty<FArrayProperty>(UInstancedSkinnedMeshComponent::StaticClass(), TEXT("InstanceData"));
+		if (Prop)
+		{
+			FScriptArrayHelper Array(Prop, Prop->ContainerPtrToValuePtr<void>(Iskm));
+			const FTransform ToWorld = Iskm->GetComponentTransform();
+			for (int32 i = 0; i < Array.Num(); ++i)
+			{
+				const FSkinnedMeshInstanceData* Data = reinterpret_cast<const FSkinnedMeshInstanceData*>(Array.GetRawPtr(i));
+				Locations.Add(ToWorld.TransformPosition(FVector(Data->Transform.GetLocation())));
+			}
+		}
+	}
+	return Locations;
 }
 
 void UWildernessBuildLibrary::QuitEditorNow()

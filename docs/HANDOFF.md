@@ -98,6 +98,9 @@ Useful views:
 | `Tools/test_water.py` | 1/8-scale test map `/Game/Test/WaterTest` with mesh Jenny + Leigh lakes (git-ignored). |
 | `Tools/check_fab.py` | Fails if Fab / Megascans content or a built World Partition HLOD is committed (see *Keeping Fab content out of git*). Run it bare for the whole tree, or with `--staged`. Tests: `python3 Tools/test_check_fab.py`. |
 | `Tools/nature_assets.json` + `nature_assets.py` | The Fab asset table: which model each kind of plant, rock and ground surface uses (see [FAB_ASSETS.md](FAB_ASSETS.md) for what is in use and what to add). Placement scripts take paths only from here. `Tools/check_nature_assets.py` (editor script) logs which kinds this checkout has; `build_tetons.py` logs the same at the start. Tests: `python3 Tools/test_nature_assets.py`. |
+| `Tools/nature_placement.py` | Where every tree and rock goes (plain Python, numpy + Pillow) → `Saved/Nature/placement.bin`; `--check-lakes` counts built instances inside lake outlines. Tests: `python3 Tools/test_nature_placement.py`. See *Forests and rocks*. |
+| `Tools/build_nature.py` + `build_nature.sh` | Builds the forests and rocks into the open map from `placement.bin` (called by `build_tetons.py`; the .sh rebuilds only the nature of the saved map, about 3 min). |
+| `Tools/check_nature.py` + `check_nature.sh` | Read-only check of the saved map's forests and rocks: counts, collision test, lake count. |
 | `Tools/install_hooks.sh` | One-time setup, `sh Tools/install_hooks.sh`: installs a pre-commit hook that runs `check_fab.py --staged`. |
 | `Tools/probe_tetons.py` | Read-only height probe of the saved map. |
 | `Tools/test_views.py` + `view_check.sh` | The five fixed test views (Jenny Lake shore, sagebrush flats, forest edge, alpine lake, Grand Teton slope) and the check that photographs each and logs its frame rate, rendered off-screen at exactly 1920x1080 with vsync off (`Tools/view_check.sh [view]`, about 4 min). Report and per-view game logs in `Saved/ViewCheck/`. "1% low" is the frame rate at the 99th-percentile frame time. `EXTRA_CMDS='cvar value,...'` appends console commands to the run, to A/B a setting without editing config (`WARMUP` / `MEASURE` set the seconds). |
@@ -166,6 +169,87 @@ landscape. Plant and rock placement should read it, not elevation rules.
   Lake shore at a higher pool than the DEM's, String Lake and Jackson Lake bays the DEM
   outlines miss, and elsewhere the Snake River and ponds. The terrain has no water
   there, so placement should treat water cells outside the lake outlines as bare shore.
+
+## Forests and rocks (WILD-6)
+
+The Tetons map has lodgepole pine, Engelmann spruce (drawn with the lodgepole meshes for
+now, see [FAB_ASSETS.md](FAB_ASSETS.md)), aspen groves, boulders, scree and cliff rock,
+placed from the vegetation map, the terrain's slope and height, and the lake outlines.
+
+**How it is built: two steps.**
+
+1. `Tools/nature_placement.py` (plain Python with numpy and Pillow, about 6 s) decides
+   where every tree and rock goes and writes `Saved/Nature/placement.bin` (one record per
+   instance: position, rotation, scale, sink, mesh variant, full-size or sapling) and
+   `placement.json`. A fixed seed makes a rerun give the same forest. The rules are in
+   its docstring and the `RULES` table at the top: a jittered grid per kind (one
+   candidate per spacing × spacing square, kept with a probability), low-frequency noise
+   for patchy stands and aspen groves, and class lookups up to 6 m off so stand edges are
+   ragged instead of 10 m stairs. Trees stand upright with a random yaw; rocks get a
+   random yaw and are tilted to the terrain normal and sunk into it.
+2. `Tools/build_nature.py` (editor) turns the records into instanced meshes. The map is
+   cut into 1270 m cells (the landscape's own streaming-proxy grid, 16 × 16); each cell
+   with anything in it is one actor, `Nature_<row>_<col>` in the `Nature` folder (tag
+   `WildernessNature`), with one hierarchical instanced static mesh component per mesh
+   (`UWildernessBuildLibrary::AddMeshInstances`, which also snaps each instance to the
+   terrain height). Meshes come only from `Tools/nature_assets.json`; a kind or mesh this
+   checkout lacks is left out with a log line, so a clone without the Fab packs still
+   builds and plays.
+
+Why this and not PCG: the placement is ordinary, unit-tested Python that reads the same
+PNG and JSON as the rest of the pipeline and runs in seconds, and its output is a plain
+file anyone can inspect. The result is still partitioned: World Partition saves each cell
+as its own external actor, so when streaming returns (WILD-7) the cells stream and get
+HLODs like any other actor. A PCG graph would be a binary asset in git, would need the
+class map imported as a texture, and would regenerate on load or need its own bake step.
+
+**Rules and densities** (full map: `python3 Tools/nature_placement.py` prints the counts):
+
+| Kind | Where | Count | Density |
+|---|---|---|---|
+| lodgepole_pine | lodgepole cells; thinner above 40° | 729,000 + 72,000 saplings | 170 trees/ha |
+| engelmann_spruce | spruce-fir cells; more on north slopes, thinning above 2950 m to a few near 3250 m | 473,000 + 59,000 saplings | 98 trees/ha |
+| aspen | aspen cells, in groves | 22,400 | 103 trees/ha |
+| aspen_young | around and under the groves | 35,100 | 160/ha |
+| boulders | bare rock under 45°, plus a few on any land | 90,800 | |
+| cliff_rock | bare rock over 30°, tilted to the slope | 19,400 | |
+| scree | 15–42° ground within 40 m of a cliff (over 45°) | 463,000 | |
+
+Nothing goes on water cells (outside the lake outlines they are bare shore), on snow, or
+inside a lake outline (exact point-in-polygon test); trees also keep 4 m from the shore.
+
+**Collision (E5).** The visual meshes never collide. Each full-size tree, boulder and
+cliff rock gets a hidden cylinder (`/Engine/BasicShapes/Cylinder`, `BlockAll`) in a
+separate component: the trunk for trees (18–28 cm radius at scale 1, 4 m tall), 85% of
+the rock's bounds for rocks. Saplings and scree get none.
+
+**Near and far.** Full-size pines (and the spruce that use them) switch to the pack's
+billboard meshes beyond `NEAR_END_M` (55 m); saplings of tree kinds stop drawing at
+`SAPLING_END_M` (35 m) and get no billboard; boulders, scree and cliff rock stop at their
+`cull_m`. Past `FAR_THIN_M` (800 m) only `FAR_THIN_KEEP` (20%) of the billboards still draw,
+picked by a hash of position so the same trees stay. Every component with an end distance
+also gets a component cull distance of that plus ¾ of a cell. Settings are at the top of
+`build_nature.py`. Everything is drawn as Nanite hierarchical instanced meshes: plain
+instanced meshes, and non-Nanite ones, ignored the per-instance cull distances (see
+*Traps*). `Config/DefaultEngine.ini` sets `r.Nanite.MaxPixelsPerEdge=4` (default 1): the
+dense pine foliage within 70 m (the near range when measured) cost about 13 ms per frame at the default and about 3 ms
+at 4; needles read slightly lighter.
+
+**Rerun and check.**
+
+- Full map rebuild: `Tools/build_tetons.sh` runs the placement first and builds the
+  nature at the end (`build_tetons.ps1` likewise).
+- Nature only, keeping terrain, sky and lakes: `Tools/build_nature.sh` (about 3 min; it
+  rewrites the nature cells' external actors, roughly 600 MB of LFS data).
+  `NATURE_KINDS=boulders,scree` builds only those kinds, `NATURE_REGION=xmin,xmax,ymin,ymax`
+  (cm) only that area, for quick tests; neither is for a committed build.
+- `Tools/check_nature.sh`: read-only check of the saved map. It logs the instance count of
+  each kind, runs the collision test (the player's capsule swept through 40 samples of
+  each kind; full-size trees, boulders and cliff rock must block, saplings and scree must
+  not) and counts the instances inside lake outlines (must be 0). Exits non-zero if
+  either check fails.
+- Unit tests: `python3 Tools/test_nature_placement.py` (synthetic map: lakes, shore margin,
+  stand bounds and density, rock tilt, upright trees, saplings, determinism).
 
 ## Mac notes
 
@@ -264,14 +348,61 @@ clone; all worktrees of a clone share it):
   engine's self-test "Error" log lines cause it. Judge a run by the script's own
   log lines (`LogPython: Wilderness...`, `LogWildernessBuild`).
 - **Every full map rebuild rewrites about 400 MB of LFS objects.** GitHub LFS
-  quota is finite, so don't push map rebuilds casually.
+  quota is finite, so don't push map rebuilds casually. The forests and rocks add
+  roughly 600 MB more (the nature cells' external actors), and `Tools/build_nature.sh`
+  rewrites all of it.
+- **Fab materials without the instanced-mesh usage flag** (WILD-6). The Pinus_Contorta
+  materials were saved without "used with instanced static meshes", so on instanced
+  components they render the default material in `-game`. The editor hides this: the
+  first time it registers such a component it sets the flag in memory, so the trees look
+  right in the editor and in any check run after that. `build_nature.py` therefore loads
+  every nature mesh and fixes its materials before it opens the map (copies in
+  `Content/FabUsageFixes/`, see FAB_ASSETS.md), and its wrappers start the editor on the
+  small Wilderness map.
+- **Instanced cull distances** (WILD-6). The start cull distance does nothing unless an
+  end distance is set too, on both HISM and Nanite components, so the far billboards
+  drew right next to the camera; they now get an end distance past the map's diagonal.
+  A plain `UInstancedStaticMeshComponent` drawn without Nanite ignores both distances
+  (only the HISM and Nanite scene proxies apply them), so `AddMeshInstances` always
+  makes HISMs. Check a cull change with a photo: `ShowFlag.NaniteMeshes 0` in
+  `EXTRA_CMDS` shows only the non-Nanite meshes.
+- **Nanite skeletal meshes cost per instance every frame** (WILD-6). The Himalayan cedars
+  (meant for engelmann_spruce) are skinned; as `UInstancedSkinnedMeshComponent`s, 532,000
+  of them took about 35 ms of game thread and 20–25 ms of render thread a frame, with no
+  animation and with the component tick off. The spruce use the lodgepole meshes until a
+  static spruce pack is added. `primary_component_tick.can_ever_tick` isn't writable
+  from Python; `AddMeshInstances` turns the tick off in C++.
 
 ## Frame rate
 
-`Tools/view_check.sh` on the Apple M5 Max, bare terrain (no grass, rocks or trees yet),
-rendered off-screen at 1920x1080 with vsync off. Average fps over 10 s.
+`Tools/view_check.sh` on the Apple M5 Max, rendered off-screen at 1920x1080 with vsync
+off. Average fps over 10 s.
 
-**Current (2026-12-08, with the WILD-15 settings below), two runs:**
+**With forests and rocks (WILD-6, 2026-12-09), two runs.** The machine was shared with
+other busy sessions: the 1-minute load was 7–10 at the start of each run and rose to
+9–13 during it. Treat the 1% lows of run 2 (160 ms hitches) as interference.
+
+| View | Run 1 | Run 2 | 1% low (run 1) |
+|---|---|---|---|
+| jenny_lake_shore | 63.7 | 57.2 | 49.3 |
+| sagebrush_flats | 59.4 | 46.2 | 46.9 |
+| forest_edge | 59.7 | 58.3 | 47.3 |
+| alpine_lake | 76.1 | 76.7 | 59.0 |
+| grand_teton_slope | 92.4 | 87.2 | 66.3 |
+
+Reports: `Saved/ViewCheck/20261209_123750.txt` and `20261209_124700.txt`. The 60 fps
+target is **not met** at sagebrush_flats and forest_edge (and only in one run at
+jenny_lake_shore). What the trees cost, measured at forest_edge: hiding the Nanite meshes
+(`showflag.NaniteMeshes 0`) raises it from about 57 to 74 fps; hiding the non-Nanite
+rocks changes nothing; turning off virtual shadow maps, `r.Nanite.MaxPixelsPerEdge=8`,
+`r.ViewDistanceScale=0.3` or `r.SceneCulling=0` change nothing. The scene holds 3.2 million
+instances (`GPUSceneInstanceCount`). Thinning the billboards (fewer instances) helped,
+fewer pixels per triangle did not, so the cost appears to follow the instance count;
+the likely fix is fewer instances in the scene: World Partition streaming
+and HLODs (WILD-7), which would keep only nearby cells' trees loaded and draw far forest
+as merged meshes.
+
+**Bare terrain (2026-12-08, with the WILD-15 settings below), two runs:**
 
 | View | Run 1 | Run 2 | 1% low (run 2) |
 |---|---|---|---|
@@ -363,8 +494,15 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 - **Dark line on the water.** A thin dark diagonal line sometimes shows across
   the water near the horizon when swimming. Likely a reflection or triangulation
   edge artefact; not investigated.
-- **Plain terrain.** The terrain is colour-only (no textures, grass or trees), so
+- **Plain terrain.** The terrain is colour-only (no textures or grass yet), so
   close up it looks like smooth felt.
+- **Billboard top cards.** The lodgepole billboards include a horizontal card; from the
+  ground, trees just past 55 m (where the billboards take over) sometimes show it as a
+  flat plate in the crown. A longer `NEAR_END_M` hides it but costs frame time.
+- **Thin distant forest.** Past 800 m only 20% of the trees still draw (see *Frame
+  rate*), so far slopes read as scattered trees rather than closed forest. HLODs (WILD-7)
+  are the proper fix.
+- **Engelmann spruce looks like lodgepole pine** until a static spruce pack is added.
 - **Photos.** Captures are at window resolution. A high-res option
   (`HighResShot`-style) is still to do.
 - **Leigh Lake's dilated water-info mesh is sometimes empty** after a build
@@ -379,8 +517,8 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 
 1. ~~**Mac bring-up.**~~ Done; Water-plugin lakes also done.
 2. **Ground cover and forests.**
-   - Real textures and PCG-placed grass, sagebrush, lodgepole pine,
-     Engelmann spruce, aspen and rocks, by elevation and slope.
+   - Forests and rocks are placed (WILD-6, see *Forests and rocks*). Still to do:
+     terrain textures, grass and sagebrush (WILD-5).
    - Re-enable streaming with HLODs.
    - Fab / Megascans assets are the natural source, but the repo is public. Decide
      with the user whether to make it private, or keep those assets out of git.

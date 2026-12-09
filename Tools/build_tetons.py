@@ -19,7 +19,7 @@ GRID_SIZE_COMPONENTS = 4  # streaming proxy = 4x4 components ~ 1.27 km
 PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 GENERATED = os.path.join(PROJECT, "SourceData", "generated")
 sys.path.insert(0, os.path.join(PROJECT, "Tools"))
-import nature_assets  # noqa: E402
+import build_nature  # noqa: E402
 import wilderness_plugin_water  # noqa: E402
 
 level_editor = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
@@ -199,8 +199,9 @@ def verify_heights(landscape, meta):
 def main():
     with open(os.path.join(GENERATED, "teton_terrain.json")) as fh:
         meta = json.load(fh)
-    # Name the Fab kinds this checkout lacks; the map builds without them (E3).
-    nature_assets.report_in_editor()
+    # Load the nature meshes (and name the Fab kinds this checkout lacks; the map builds
+    # without them, E3) before anything in the map shows them.
+    nature_meshes = build_nature.Meshes()
 
     if unreal.EditorAssetLibrary.does_asset_exist(MAP_PATH):
         raise RuntimeError(f"{MAP_PATH} still exists; run Tools/build_tetons.ps1, which clears it")
@@ -229,6 +230,7 @@ def main():
     build_sky()
     wilderness_plugin_water.build_lakes(meta)
     place_player_start(meta)
+    build_nature.build(landscape, meshes=nature_meshes)
 
     if not unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True):
         raise RuntimeError("save failed")

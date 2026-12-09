@@ -27,6 +27,12 @@ foreach ($p in @(
     if (Test-Path $p) { Remove-Item -Recurse -Force $p }
 }
 
+# Forests and rocks: where each one goes is computed first, in plain Python (numpy, Pillow).
+$python = Join-Path $root 'Tools\.venv\Scripts\python.exe'
+if (-not (Test-Path $python)) { $python = 'python' }
+& $python "$root\Tools\nature_placement.py"
+if ($LASTEXITCODE -ne 0) { throw "nature_placement.py failed" }
+
 & $editor "$root\Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root\Tools\build_tetons.py" `
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
     Select-String -Pattern 'LogPython: Error|Wilderness: |Wilderness nature: |LogWildernessBuild|Traceback|Error: ' |

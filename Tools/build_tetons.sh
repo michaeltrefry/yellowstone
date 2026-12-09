@@ -10,6 +10,11 @@ engine=${UE_ROOT:-"/Users/Shared/Epic Games/UE_5.8"}
 editor="$engine/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"
 [[ -x $editor ]] || { echo "Unreal Engine 5.8 not found; set UE_ROOT to the engine install folder" >&2; exit 1; }
 
+# Forests and rocks: where each one goes is computed first, in plain Python (numpy, Pillow).
+python=python3
+[[ -x $root/Tools/.venv/bin/python ]] && python=$root/Tools/.venv/bin/python
+"$python" "$root/Tools/nature_placement.py"
+
 rm -rf "$root/Content/Maps/Tetons.umap" \
     "$root/Content/__ExternalActors__/Maps/Tetons" \
     "$root/Content/__ExternalObjects__/Maps/Tetons" \

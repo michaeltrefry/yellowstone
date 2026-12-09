@@ -37,6 +37,17 @@ Content/__ExternalObjects__/Test/
 **/Content/**/HLOD/
 **/Content/**/HLODs/
 **/Content/**/__HLOD__/
+# Fab packs added with "Add to Project" land in Content/<PackName>/. Ignore every
+# top-level Content entry except the project's own; keep this list in step with
+# OWN_CONTENT_DIRS in Tools/check_fab.py.
+/Content/*
+!/Content/Maps/
+!/Content/Terrain/
+!/Content/Water/
+!/Content/Nature/
+!/Content/PCG/
+!/Content/__ExternalActors__/
+!/Content/__ExternalObjects__/
 
 # Python tooling
 Tools/.venv/

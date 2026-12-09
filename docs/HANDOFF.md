@@ -87,6 +87,7 @@ Useful views:
 | `Source/Wilderness/` | Runtime: character, movement/swimming, lake actor, game mode. Headers at the module root (exported via `PublicIncludePaths`). |
 | `Source/WildernessEditor/` | `UWildernessBuildLibrary`, called from Python as `unreal.WildernessBuildLibrary`. It covers landscape import from .r16, streaming toggle, height sampling, mesh lake surfaces, and Water-plugin lakes and their waves. |
 | `Tools/prepare_terrain.py` | DEM GeoTIFF → `SourceData/generated/` (heightmap .r16, `teton_terrain.json` with landmarks and lake outlines, preview PNG). Finds lakes as hydro-flattened areas and carves their beds. |
+| `Tools/prepare_vegetation.py` | LANDFIRE 2025 vegetation type map (30 m) → `SourceData/generated/teton_vegetation.png` (class map on the landscape grid, 10 m cells), `teton_vegetation.json` (legend, grid mapping, EVT → class table, lake check) and two preview PNGs. Fetches its two source files on the first run. See *Vegetation map*. |
 | `Tools/make_test_heightmap.py` | 1/8-scale heightmap for quick tests. |
 | `Tools/terrain_shores.py` | Carves lake beds and raises shore banks against the shoreline polygons. Called by `prepare_terrain.py`; run on its own it reshapes the existing generated heightmap (no raw DEM needed), and a second run changes nothing. Re-run `make_test_heightmap.py` after it. |
 | `Tools/build_tetons.py` + `build_tetons.sh` (Mac) / `build_tetons.ps1` (Windows) | Full map build (about 30 min). The wrapper deletes the old map, then runs the .py in an unattended editor. |
@@ -101,7 +102,60 @@ Useful views:
 | `Tools/test_views.py` + `view_check.sh` | The five fixed test views (Jenny Lake shore, sagebrush flats, forest edge, alpine lake, Grand Teton slope) and the check that photographs each and logs its frame rate, rendered off-screen at exactly 1920x1080 with vsync off (`Tools/view_check.sh [view]`, about 4 min). Report and per-view game logs in `Saved/ViewCheck/`. "1% low" is the frame rate at the 99th-percentile frame time. |
 | `Tools/build_starter_map.py` | Old flat starter map `/Game/Maps/Wilderness`. The build scripts start the editor on it so Tetons is never loaded while being deleted. |
 | `SourceData/generated/` | Committed (LFS). Rebuild maps from it without the raw download. |
-| `SourceData/raw/` | Git-ignored. The USGS tile `USGS_13_n44w111_20250122.tif` (1/3 arc-second, about 396 MB, public domain, from the USGS National Map downloader). Only needed to re-run `prepare_terrain.py`. |
+| `SourceData/raw/` | Git-ignored. The USGS tile `USGS_13_n44w111_20250122.tif` (1/3 arc-second, about 396 MB, public domain, from the USGS National Map downloader). Only needed to re-run `prepare_terrain.py`. Also `landfire_evt/` (1.6 MB EVT clip) and `landfire_evt_table/` (0.3 MB attribute CSV), which `prepare_vegetation.py` downloads itself. |
+
+## Vegetation map
+
+`Tools/prepare_vegetation.py` turns the LANDFIRE 2025 Existing Vegetation Type map
+(LF2025_EVT_CONUS, 30 m, public domain) into one of nine classes per 10 m cell of the
+landscape. Plant and rock placement should read it, not elevation rules.
+
+- **Rerun:** `Tools/.venv/bin/python -I Tools/prepare_vegetation.py` (about 4 s; needs
+  only numpy and Pillow, `uv pip install --python Tools/.venv/bin/python numpy pillow`).
+  On the first run it downloads, into `SourceData/raw/`:
+  - an EVT clip from the LANDFIRE ImageServer (`lfps.usgs.gov/.../LF2025_EVT_CONUS/ImageServer/exportImage`),
+    requested in the service's own projection (EPSG:5070, Conus Albers) with the box
+    snapped to its 30 m cell edges, so the cells arrive unresampled;
+  - the attribute table `LF2025_EVT.csv` from landfire.gov (the ImageServer has no
+    raster attribute table).
+
+  It projects each 10 m cell centre to EPSG:5070 itself (ellipsoidal Albers in the
+  script) and takes the LANDFIRE cell it falls in. Rerun it after `prepare_terrain.py`.
+- **Outputs** (`SourceData/generated/`):
+  - `teton_vegetation.png`: 2032 × 2032, 8-bit palette; pixel value = class id; row 0
+    north, column 0 west. Cell (row, col) covers landscape quads 4·row…4·row+3 and
+    4·col…4·col+3, i.e. world X from −1 016 000 + col × 1000 cm, Y likewise.
+  - `teton_vegetation.json`: the legend, that grid mapping, the source request, the
+    classification rules, every EVT present with its class, rule and cell count, and the
+    lake check.
+  - `teton_vegetation_preview.png` (whole map) and `teton_vegetation_jenny_string.png`
+    (Jenny and String Lakes at 10 m, doubled): classes over a hillshade, lake outlines
+    from `teton_terrain.json` in white.
+- **Why 10 m cells:** 8128 quads divide only by powers of two and 127, so 30 m (12 quads)
+  doesn't fit. 10 m (4 quads) keeps each LANDFIRE cell edge within 5 m of where it is
+  (their grid is turned about 9° against ours); 20 m would move edges by up to 10 m and
+  thin out narrow willow strips.
+- **Classes** (id, name; colour in the JSON): 1 lodgepole_pine, 2 spruce_fir, 3 aspen,
+  4 sagebrush, 5 meadow, 6 willow_wetland, 7 bare_rock, 8 snow, 9 water. Shares of the
+  map: sagebrush 25%, bare rock 24%, water 16%, spruce-fir 12%, lodgepole 10%, meadow 8%,
+  willow/wetland 3.6%, snow 0.6%, aspen 0.5%.
+- **How EVTs become classes:** `CLASS_RULES` at the top of the script match EVT_NAME,
+  EVT_LF or EVT_PHYS with regular expressions, first match wins; no numeric codes. Rules
+  marked as a proxy are stand-ins, and the run lists every EVT over 0.5% of the map that
+  a proxy rule caught. Now: Douglas-fir (3.2%) and whitebark-pine parkland (1.8%) →
+  spruce_fir; cottonwood riparian woodland (2.0%) → willow_wetland; montane deciduous
+  shrubland (0.75%) → sagebrush; roads (0.5%) → meadow. Alpine and subalpine shrubland
+  → meadow.
+- **Lake check:** LANDFIRE water against the lake outlines (IoU within 200 m of each
+  lake): Jenny 0.96, Leigh 0.92, Jackson 0.83. Shifting the water by whole cells
+  (±30 m) raises the all-lake IoU by at most 0.0004, so the two line up to within a cell.
+  Smaller lakes score 0.33–0.85, because the 30 m cells overhang their edges and the DEM
+  outlines miss parts of String Lake and of Jackson Lake's bays; in every lake, water
+  covers 94–100% of the outline. Water also lies outside the outlines: 12 km² is
+  more than 30 m from any outline, 7 km² of it within 500 m of a lake. That is the Jackson
+  Lake shore at a higher pool than the DEM's, String Lake and Jackson Lake bays the DEM
+  outlines miss, and elsewhere the Snake River and ponds. The terrain has no water
+  there, so placement should treat water cells outside the lake outlines as bare shore.
 
 ## Mac notes
 

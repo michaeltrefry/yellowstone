@@ -1,0 +1,864 @@
+{
+ "source": {
+  "dataset": "LANDFIRE 2025 Existing Vegetation Type (LF2025_EVT_CONUS), public domain",
+  "raster_request": "https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2025/LF2025_EVT_CONUS/ImageServer/exportImage?bbox=-1187805%2C2391375%2C-1164015%2C2415285&bboxSR=5070&imageSR=5070&size=793%2C797&format=tiff&pixelType=S16&noData=-9999&interpolation=RSP_NearestNeighbor&f=image",
+  "raster_file": "LF2025_EVT_-1187805_2391375_-1164015_2415285.tif",
+  "attribute_table": "https://landfire.gov/sites/default/files/CSV/LF2025/LF2025_EVT.csv",
+  "crs": "EPSG:5070 NAD83 / Conus Albers",
+  "box_5070": [
+   -1187805.0,
+   2391375.0,
+   -1164015.0,
+   2415285.0
+  ],
+  "cell_m": 30.0
+ },
+ "class_map": "teton_vegetation.png",
+ "grid": {
+  "cells": 2032,
+  "cell_m": 10.0,
+  "cell_quads": 4,
+  "row0": "north",
+  "col0": "west",
+  "origin_cm": [
+   -1016000.0,
+   -1016000.0
+  ],
+  "note": "cell (row, col) covers world X [origin + col*cell, +cell) and Y [origin + row*cell, +cell) in cm (Unreal +X east, +Y south); i.e. landscape quads 4*col..4*col+3 and 4*row..4*row+3. Value = class id at the cell centre (nearest LANDFIRE cell)."
+ },
+ "classes": [
+  {
+   "id": 0,
+   "name": "nodata",
+   "colour": [
+    0,
+    0,
+    0
+   ],
+   "cells": 0,
+   "percent": 0.0
+  },
+  {
+   "id": 1,
+   "name": "lodgepole_pine",
+   "colour": [
+    46,
+    110,
+    52
+   ],
+   "cells": 421572,
+   "percent": 10.21
+  },
+  {
+   "id": 2,
+   "name": "spruce_fir",
+   "colour": [
+    18,
+    70,
+    60
+   ],
+   "cells": 481338,
+   "percent": 11.657
+  },
+  {
+   "id": 3,
+   "name": "aspen",
+   "colour": [
+    150,
+    200,
+    60
+   ],
+   "cells": 21833,
+   "percent": 0.529
+  },
+  {
+   "id": 4,
+   "name": "sagebrush",
+   "colour": [
+    180,
+    170,
+    120
+   ],
+   "cells": 1029679,
+   "percent": 24.938
+  },
+  {
+   "id": 5,
+   "name": "meadow",
+   "colour": [
+    225,
+    215,
+    90
+   ],
+   "cells": 331151,
+   "percent": 8.02
+  },
+  {
+   "id": 6,
+   "name": "willow_wetland",
+   "colour": [
+    110,
+    190,
+    170
+   ],
+   "cells": 147391,
+   "percent": 3.57
+  },
+  {
+   "id": 7,
+   "name": "bare_rock",
+   "colour": [
+    140,
+    130,
+    125
+   ],
+   "cells": 991994,
+   "percent": 24.025
+  },
+  {
+   "id": 8,
+   "name": "snow",
+   "colour": [
+    245,
+    250,
+    255
+   ],
+   "cells": 24044,
+   "percent": 0.582
+  },
+  {
+   "id": 9,
+   "name": "water",
+   "colour": [
+    40,
+    90,
+    200
+   ],
+   "cells": 680022,
+   "percent": 16.469
+  }
+ ],
+ "rules": [
+  {
+   "class": "nodata",
+   "attribute": "EVT_NAME",
+   "regex": "Fill-NoData",
+   "proxy": null
+  },
+  {
+   "class": "water",
+   "attribute": "EVT_PHYS",
+   "regex": "Open Water",
+   "proxy": null
+  },
+  {
+   "class": "snow",
+   "attribute": "EVT_PHYS",
+   "regex": "Snow-Ice",
+   "proxy": null
+  },
+  {
+   "class": "bare_rock",
+   "attribute": "EVT_PHYS",
+   "regex": "Sparsely Vegetated|Barren",
+   "proxy": null
+  },
+  {
+   "class": "bare_rock",
+   "attribute": "EVT_NAME",
+   "regex": "Bedrock|Scree|Cliff|Talus|Barren",
+   "proxy": null
+  },
+  {
+   "class": "aspen",
+   "attribute": "EVT_NAME",
+   "regex": "Aspen",
+   "proxy": null
+  },
+  {
+   "class": "lodgepole_pine",
+   "attribute": "EVT_NAME",
+   "regex": "Lodgepole",
+   "proxy": null
+  },
+  {
+   "class": "willow_wetland",
+   "attribute": "EVT_NAME",
+   "regex": "Riparian Woodland",
+   "proxy": "riparian woodland (cottonwood, blue spruce) has no class of its own"
+  },
+  {
+   "class": "willow_wetland",
+   "attribute": "EVT_PHYS",
+   "regex": "Riparian",
+   "proxy": null
+  },
+  {
+   "class": "willow_wetland",
+   "attribute": "EVT_NAME",
+   "regex": "Wetland|Fen|Marsh|Willow|Floodplain|Swamp",
+   "proxy": null
+  },
+  {
+   "class": "spruce_fir",
+   "attribute": "EVT_NAME",
+   "regex": "Spruce-Fir|Engelmann|Subalpine Fir",
+   "proxy": null
+  },
+  {
+   "class": "spruce_fir",
+   "attribute": "EVT_LF",
+   "regex": "^Tree$",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  {
+   "class": "meadow",
+   "attribute": "EVT_LF",
+   "regex": "^Herb$",
+   "proxy": null
+  },
+  {
+   "class": "meadow",
+   "attribute": "EVT_NAME",
+   "regex": "\\b(Alpine|Subalpine)\\b",
+   "proxy": "alpine / subalpine low shrubs read as tundra or meadow, not sagebrush"
+  },
+  {
+   "class": "sagebrush",
+   "attribute": "EVT_NAME",
+   "regex": "Sagebrush|Bitterbrush",
+   "proxy": null
+  },
+  {
+   "class": "sagebrush",
+   "attribute": "EVT_LF",
+   "regex": "^Shrub$",
+   "proxy": "other low-elevation shrubland drawn as sagebrush"
+  },
+  {
+   "class": "meadow",
+   "attribute": "EVT_PHYS",
+   "regex": "Developed|Agricultur",
+   "proxy": "roads, buildings and pasture: open ground, nothing to plant on it yet"
+  }
+ ],
+ "evt_mapping": [
+  {
+   "evt": 7126,
+   "evt_name": "Inter-Mountain Basins Montane Sagebrush Steppe",
+   "evt_lf": "Shrub",
+   "evt_phys": "Shrubland",
+   "evt_gp_n": "Big Sagebrush Shrubland and Steppe",
+   "class": "sagebrush",
+   "rule": "EVT_NAME ~ /Sagebrush|Bitterbrush/",
+   "proxy": null,
+   "cells": 998263,
+   "percent": 24.177
+  },
+  {
+   "evt": 9016,
+   "evt_name": "Rocky Mountain Alpine Bedrock and Scree",
+   "evt_lf": "Sparse",
+   "evt_phys": "Sparsely Vegetated",
+   "evt_gp_n": "Sparse Vegetation",
+   "class": "bare_rock",
+   "rule": "EVT_PHYS ~ /Sparsely Vegetated|Barren/",
+   "proxy": null,
+   "cells": 777085,
+   "percent": 18.82
+  },
+  {
+   "evt": 7292,
+   "evt_name": "Open Water",
+   "evt_lf": "Water",
+   "evt_phys": "Open Water",
+   "evt_gp_n": "Open Water",
+   "class": "water",
+   "rule": "EVT_PHYS ~ /Open Water/",
+   "proxy": null,
+   "cells": 680022,
+   "percent": 16.469
+  },
+  {
+   "evt": 7050,
+   "evt_name": "Rocky Mountain Lodgepole Pine Forest",
+   "evt_lf": "Tree",
+   "evt_phys": "Conifer",
+   "evt_gp_n": "Lodgepole Pine Forest and Woodland",
+   "class": "lodgepole_pine",
+   "rule": "EVT_NAME ~ /Lodgepole/",
+   "proxy": null,
+   "cells": 421498,
+   "percent": 10.208
+  },
+  {
+   "evt": 9018,
+   "evt_name": "Rocky Mountain Cliff Canyon and Massive Bedrock",
+   "evt_lf": "Sparse",
+   "evt_phys": "Sparsely Vegetated",
+   "evt_gp_n": "Sparse Vegetation",
+   "class": "bare_rock",
+   "rule": "EVT_PHYS ~ /Sparsely Vegetated|Barren/",
+   "proxy": null,
+   "cells": 214909,
+   "percent": 5.205
+  },
+  {
+   "evt": 7055,
+   "evt_name": "Rocky Mountain Subalpine Dry-Mesic Spruce-Fir Forest and Woodland",
+   "evt_lf": "Tree",
+   "evt_phys": "Conifer",
+   "evt_gp_n": "Spruce-Fir Forest and Woodland",
+   "class": "spruce_fir",
+   "rule": "EVT_NAME ~ /Spruce-Fir|Engelmann|Subalpine Fir/",
+   "proxy": null,
+   "cells": 171837,
+   "percent": 4.162
+  },
+  {
+   "evt": 7166,
+   "evt_name": "Middle Rocky Mountain Montane Douglas-fir Forest and Woodland",
+   "evt_lf": "Tree",
+   "evt_phys": "Conifer",
+   "evt_gp_n": "Douglas-fir Forest and Woodland",
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "cells": 132690,
+   "percent": 3.214
+  },
+  {
+   "evt": 7145,
+   "evt_name": "Rocky Mountain Subalpine-Montane Mesic Meadow",
+   "evt_lf": "Herb",
+   "evt_phys": "Grassland",
+   "evt_gp_n": "Alpine Dwarf-Shrubland, Fell-field and Meadow",
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null,
+   "cells": 102664,
+   "percent": 2.486
+  },
+  {
+   "evt": 7056,
+   "evt_name": "Rocky Mountain Subalpine Mesic-Wet Spruce-Fir Forest and Woodland",
+   "evt_lf": "Tree",
+   "evt_phys": "Conifer",
+   "evt_gp_n": "Spruce-Fir Forest and Woodland",
+   "class": "spruce_fir",
+   "rule": "EVT_NAME ~ /Spruce-Fir|Engelmann|Subalpine Fir/",
+   "proxy": null,
+   "cells": 99850,
+   "percent": 2.418
+  },
+  {
+   "evt": 9019,
+   "evt_name": "Rocky Mountain Lower Montane-Foothill Riparian Woodland",
+   "evt_lf": "Tree",
+   "evt_phys": "Riparian",
+   "evt_gp_n": "Western Riparian Woodland and Shrubland",
+   "class": "willow_wetland",
+   "rule": "EVT_NAME ~ /Riparian Woodland/",
+   "proxy": "riparian woodland (cottonwood, blue spruce) has no class of its own",
+   "cells": 80333,
+   "percent": 1.946
+  },
+  {
+   "evt": 7046,
+   "evt_name": "Northern Rocky Mountain Subalpine Woodland and Parkland",
+   "evt_lf": "Tree",
+   "evt_phys": "Conifer",
+   "evt_gp_n": "Subalpine Woodland and Parkland",
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "cells": 74365,
+   "percent": 1.801
+  },
+  {
+   "evt": 9828,
+   "evt_name": "Interior Western North American Temperate Ruderal Grassland",
+   "evt_lf": "Herb",
+   "evt_phys": "Exotic Herbaceous",
+   "evt_gp_n": "Introduced Perennial Grassland and Forbland",
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null,
+   "cells": 73106,
+   "percent": 1.771
+  },
+  {
+   "evt": 7144,
+   "evt_name": "Rocky Mountain Alpine Turf",
+   "evt_lf": "Herb",
+   "evt_phys": "Grassland",
+   "evt_gp_n": "Dry Tundra",
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null,
+   "cells": 71380,
+   "percent": 1.729
+  },
+  {
+   "evt": 7106,
+   "evt_name": "Northern Rocky Mountain Montane-Foothill Deciduous Shrubland",
+   "evt_lf": "Shrub",
+   "evt_phys": "Shrubland",
+   "evt_gp_n": "Deciduous Shrubland",
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush",
+   "cells": 30826,
+   "percent": 0.747
+  },
+  {
+   "evt": 9017,
+   "evt_name": "Rocky Mountain Alpine-Montane Wet Meadow",
+   "evt_lf": "Herb",
+   "evt_phys": "Riparian",
+   "evt_gp_n": "Western Herbaceous Wetland",
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null,
+   "cells": 24781,
+   "percent": 0.6
+  },
+  {
+   "evt": 7735,
+   "evt_name": "North American Glacier and Ice Field",
+   "evt_lf": "Snow-Ice",
+   "evt_phys": "Snow-Ice",
+   "evt_gp_n": "Snow-Ice",
+   "class": "snow",
+   "rule": "EVT_PHYS ~ /Snow-Ice/",
+   "proxy": null,
+   "cells": 24044,
+   "percent": 0.582
+  },
+  {
+   "evt": 9519,
+   "evt_name": "Rocky Mountain Lower Montane-Foothill Riparian Shrubland",
+   "evt_lf": "Shrub",
+   "evt_phys": "Riparian",
+   "evt_gp_n": "Western Riparian Woodland and Shrubland",
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null,
+   "cells": 23832,
+   "percent": 0.577
+  },
+  {
+   "evt": 7011,
+   "evt_name": "Rocky Mountain Aspen Forest and Woodland",
+   "evt_lf": "Tree",
+   "evt_phys": "Hardwood",
+   "evt_gp_n": "Aspen Forest, Woodland, and Parkland",
+   "class": "aspen",
+   "rule": "EVT_NAME ~ /Aspen/",
+   "proxy": null,
+   "cells": 21796,
+   "percent": 0.528
+  },
+  {
+   "evt": 7299,
+   "evt_name": "Developed-Roads",
+   "evt_lf": "Developed",
+   "evt_phys": "Developed-Roads",
+   "evt_gp_n": "Developed-Roads",
+   "class": "meadow",
+   "rule": "EVT_PHYS ~ /Developed|Agricultur/",
+   "proxy": "roads, buildings and pasture: open ground, nothing to plant on it yet",
+   "cells": 21001,
+   "percent": 0.509
+  },
+  {
+   "evt": 7070,
+   "evt_name": "Rocky Mountain Alpine Dwarf-Shrubland",
+   "evt_lf": "Shrub",
+   "evt_phys": "Shrubland",
+   "evt_gp_n": "Alpine Dwarf-Shrubland, Fell-field and Meadow",
+   "class": "meadow",
+   "rule": "EVT_NAME ~ /\\b(Alpine|Subalpine)\\b/",
+   "proxy": "alpine / subalpine low shrubs read as tundra or meadow, not sagebrush",
+   "cells": 15664,
+   "percent": 0.379
+  },
+  {
+   "evt": 7140,
+   "evt_name": "Northern Rocky Mountain Subalpine-Upper Montane Grassland",
+   "evt_lf": "Herb",
+   "evt_phys": "Grassland",
+   "evt_gp_n": "Grassland",
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null,
+   "cells": 15304,
+   "percent": 0.371
+  },
+  {
+   "evt": 9022,
+   "evt_name": "Rocky Mountain Subalpine-Montane Riparian Woodland",
+   "evt_lf": "Tree",
+   "evt_phys": "Riparian",
+   "evt_gp_n": "Western Riparian Woodland and Shrubland",
+   "class": "willow_wetland",
+   "rule": "EVT_NAME ~ /Riparian Woodland/",
+   "proxy": "riparian woodland (cottonwood, blue spruce) has no class of its own",
+   "cells": 14125,
+   "percent": 0.342
+  },
+  {
+   "evt": 7169,
+   "evt_name": "Northern Rocky Mountain Subalpine Deciduous Shrubland",
+   "evt_lf": "Shrub",
+   "evt_phys": "Shrubland",
+   "evt_gp_n": "Deciduous Shrubland",
+   "class": "meadow",
+   "rule": "EVT_NAME ~ /\\b(Alpine|Subalpine)\\b/",
+   "proxy": "alpine / subalpine low shrubs read as tundra or meadow, not sagebrush",
+   "cells": 13100,
+   "percent": 0.317
+  },
+  {
+   "evt": 7139,
+   "evt_name": "Northern Rocky Mountain Lower Montane-Foothill-Valley Grassland",
+   "evt_lf": "Herb",
+   "evt_phys": "Grassland",
+   "evt_gp_n": "Grassland",
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null,
+   "cells": 10022,
+   "percent": 0.243
+  },
+  {
+   "evt": 7143,
+   "evt_name": "Rocky Mountain Alpine Fell-Field",
+   "evt_lf": "Herb",
+   "evt_phys": "Grassland",
+   "evt_gp_n": "Alpine Dwarf-Shrubland, Fell-field and Meadow",
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null,
+   "cells": 8029,
+   "percent": 0.194
+  },
+  {
+   "evt": 9021,
+   "evt_name": "Rocky Mountain Subalpine-Montane Riparian Shrubland",
+   "evt_lf": "Shrub",
+   "evt_phys": "Riparian",
+   "evt_gp_n": "Western Riparian Woodland and Shrubland",
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null,
+   "cells": 3788,
+   "percent": 0.092
+  },
+  {
+   "evt": 7057,
+   "evt_name": "Rocky Mountain Subalpine-Montane Limber-Bristlecone Pine Woodland",
+   "evt_lf": "Tree",
+   "evt_phys": "Conifer",
+   "evt_gp_n": "Limber Pine Woodland",
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "cells": 1552,
+   "percent": 0.038
+  },
+  {
+   "evt": 7049,
+   "evt_name": "Rocky Mountain Foothill Limber Pine-Juniper Woodland",
+   "evt_lf": "Tree",
+   "evt_phys": "Conifer",
+   "evt_gp_n": "Limber Pine Woodland",
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "cells": 611,
+   "percent": 0.015
+  },
+  {
+   "evt": 7967,
+   "evt_name": "Western Cool Temperate Pasture and Hayland",
+   "evt_lf": "Herb",
+   "evt_phys": "Agricultural",
+   "evt_gp_n": "Agricultural-Pasture and Hayland",
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null,
+   "cells": 458,
+   "percent": 0.011
+  },
+  {
+   "evt": 7923,
+   "evt_name": "Western Cool Temperate Developed Shrubland",
+   "evt_lf": "Shrub",
+   "evt_phys": "Developed",
+   "evt_gp_n": "Developed-Upland Shrubland",
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush",
+   "cells": 326,
+   "percent": 0.008
+  },
+  {
+   "evt": 9829,
+   "evt_name": "Western North American Ruderal Wet Meadow & Marsh",
+   "evt_lf": "Herb",
+   "evt_phys": "Riparian",
+   "evt_gp_n": "Introduced Herbaceous Wetland Vegetation",
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null,
+   "cells": 268,
+   "percent": 0.006
+  },
+  {
+   "evt": 7904,
+   "evt_name": "Western Cool Temperate Urban Shrubland",
+   "evt_lf": "Shrub",
+   "evt_phys": "Developed",
+   "evt_gp_n": "Developed-Upland Shrubland",
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush",
+   "cells": 264,
+   "percent": 0.006
+  },
+  {
+   "evt": 9011,
+   "evt_name": "North American Arid West Emergent Marsh",
+   "evt_lf": "Herb",
+   "evt_phys": "Riparian",
+   "evt_gp_n": "Freshwater Marsh",
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null,
+   "cells": 264,
+   "percent": 0.006
+  },
+  {
+   "evt": 7921,
+   "evt_name": "Western Cool Temperate Developed Evergreen Forest",
+   "evt_lf": "Tree",
+   "evt_phys": "Developed",
+   "evt_gp_n": "Developed-Upland Evergreen Forest",
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "cells": 160,
+   "percent": 0.004
+  },
+  {
+   "evt": 7901,
+   "evt_name": "Western Cool Temperate Urban Evergreen Forest",
+   "evt_lf": "Tree",
+   "evt_phys": "Developed",
+   "evt_gp_n": "Developed-Upland Evergreen Forest",
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "cells": 153,
+   "percent": 0.004
+  },
+  {
+   "evt": 7296,
+   "evt_name": "Developed-Low Intensity",
+   "evt_lf": "Developed",
+   "evt_phys": "Developed-Low Intensity",
+   "evt_gp_n": "Developed-Low Intensity",
+   "class": "meadow",
+   "rule": "EVT_PHYS ~ /Developed|Agricultur/",
+   "proxy": "roads, buildings and pasture: open ground, nothing to plant on it yet",
+   "cells": 146,
+   "percent": 0.004
+  },
+  {
+   "evt": 7297,
+   "evt_name": "Developed-Medium Intensity",
+   "evt_lf": "Developed",
+   "evt_phys": "Developed-Medium Intensity",
+   "evt_gp_n": "Developed-Medium Intensity",
+   "class": "meadow",
+   "rule": "EVT_PHYS ~ /Developed|Agricultur/",
+   "proxy": "roads, buildings and pasture: open ground, nothing to plant on it yet",
+   "cells": 146,
+   "percent": 0.004
+  },
+  {
+   "evt": 7167,
+   "evt_name": "Rocky Mountain Poor-Site Lodgepole Pine Forest",
+   "evt_lf": "Tree",
+   "evt_phys": "Conifer",
+   "evt_gp_n": "Lodgepole Pine Forest and Woodland",
+   "class": "lodgepole_pine",
+   "rule": "EVT_NAME ~ /Lodgepole/",
+   "proxy": null,
+   "cells": 74,
+   "percent": 0.002
+  },
+  {
+   "evt": 7922,
+   "evt_name": "Western Cool Temperate Developed Mixed Forest",
+   "evt_lf": "Tree",
+   "evt_phys": "Developed",
+   "evt_gp_n": "Developed-Upland Mixed Forest",
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "cells": 67,
+   "percent": 0.002
+  },
+  {
+   "evt": 7924,
+   "evt_name": "Western Cool Temperate Developed Herbaceous",
+   "evt_lf": "Herb",
+   "evt_phys": "Developed",
+   "evt_gp_n": "Developed-Upland Herbaceous",
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null,
+   "cells": 55,
+   "percent": 0.001
+  },
+  {
+   "evt": 7902,
+   "evt_name": "Western Cool Temperate Urban Mixed Forest",
+   "evt_lf": "Tree",
+   "evt_phys": "Developed",
+   "evt_gp_n": "Developed-Upland Mixed Forest",
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir",
+   "cells": 53,
+   "percent": 0.001
+  },
+  {
+   "evt": 7298,
+   "evt_name": "Developed-High Intensity",
+   "evt_lf": "Developed",
+   "evt_phys": "Developed-High Intensity",
+   "evt_gp_n": "Developed-High Intensity",
+   "class": "meadow",
+   "rule": "EVT_PHYS ~ /Developed|Agricultur/",
+   "proxy": "roads, buildings and pasture: open ground, nothing to plant on it yet",
+   "cells": 44,
+   "percent": 0.001
+  },
+  {
+   "evt": 7061,
+   "evt_name": "Inter-Mountain Basins Aspen-Mixed Conifer Forest and Woodland",
+   "evt_lf": "Tree",
+   "evt_phys": "Conifer-Hardwood",
+   "evt_gp_n": "Aspen-Mixed Conifer Forest and Woodland",
+   "class": "aspen",
+   "rule": "EVT_NAME ~ /Aspen/",
+   "proxy": null,
+   "cells": 37,
+   "percent": 0.001
+  },
+  {
+   "evt": 7903,
+   "evt_name": "Western Cool Temperate Urban Herbaceous",
+   "evt_lf": "Herb",
+   "evt_phys": "Developed",
+   "evt_gp_n": "Developed-Upland Herbaceous",
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null,
+   "cells": 32,
+   "percent": 0.001
+  }
+ ],
+ "lake_check": {
+  "lakes": [
+   {
+    "lake": "Lake0 (Jackson)",
+    "area_km2": 41.139,
+    "iou": 0.833,
+    "outline_covered_by_water": 0.943,
+    "water_inside_outline": 0.877
+   },
+   {
+    "lake": "Lake1 (Jenny)",
+    "area_km2": 4.793,
+    "iou": 0.961,
+    "outline_covered_by_water": 0.999,
+    "water_inside_outline": 0.961
+   },
+   {
+    "lake": "Lake2 (Leigh)",
+    "area_km2": 3.949,
+    "iou": 0.92,
+    "outline_covered_by_water": 0.983,
+    "water_inside_outline": 0.935
+   },
+   {
+    "lake": "Lake3 (unnamed)",
+    "area_km2": 0.301,
+    "iou": 0.332,
+    "outline_covered_by_water": 1.0,
+    "water_inside_outline": 0.332
+   },
+   {
+    "lake": "Lake4 (unnamed)",
+    "area_km2": 0.219,
+    "iou": 0.848,
+    "outline_covered_by_water": 0.952,
+    "water_inside_outline": 0.886
+   },
+   {
+    "lake": "Lake5 (Bradley)",
+    "area_km2": 0.217,
+    "iou": 0.723,
+    "outline_covered_by_water": 0.999,
+    "water_inside_outline": 0.723
+   },
+   {
+    "lake": "Lake6 (String)",
+    "area_km2": 0.145,
+    "iou": 0.675,
+    "outline_covered_by_water": 0.999,
+    "water_inside_outline": 0.676
+   },
+   {
+    "lake": "Lake7 (unnamed)",
+    "area_km2": 0.12,
+    "iou": 0.799,
+    "outline_covered_by_water": 0.992,
+    "water_inside_outline": 0.804
+   },
+   {
+    "lake": "Lake8 (Solitude)",
+    "area_km2": 0.119,
+    "iou": 0.72,
+    "outline_covered_by_water": 0.994,
+    "water_inside_outline": 0.723
+   },
+   {
+    "lake": "Lake11 (String)",
+    "area_km2": 0.057,
+    "iou": 0.434,
+    "outline_covered_by_water": 1.0,
+    "water_inside_outline": 0.434
+   },
+   {
+    "lake": "String (all 2 outlines)",
+    "area_km2": 0.202,
+    "iou": 0.612,
+    "outline_covered_by_water": 0.999,
+    "water_inside_outline": 0.612
+   }
+  ],
+  "iou_all_lakes": 0.8381,
+  "best_shift_iou": 0.8385,
+  "best_shift_m_south": -10.0,
+  "best_shift_m_east": 10.0,
+  "water_km2": 68.0,
+  "outlines_km2": 55.72,
+  "water_beyond_30m_of_outlines_km2": 12.17,
+  "of_which_within_500m_of_a_lake_km2": 6.92
+ }
+}

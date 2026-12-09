@@ -13,6 +13,7 @@
 #include "InputAction.h"
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
+#include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/DateTime.h"
 #include "Misc/Paths.h"
@@ -126,11 +127,19 @@ void AWildernessCharacter::BeginPlay()
 		float Delay = 12.f;
 		FParse::Value(FCommandLine::Get(), TEXT("AutoPhotoDelay="), Delay);
 		bAutoPhoto = true;
-		GetWorldTimerManager().SetTimer(AutoPhotoTimer, this, &AWildernessCharacter::Shutter, Delay, false);
+		// -MeasureFps=Seconds: after the delay, measure the frame rate for that long, then take the photo.
+		FParse::Value(FCommandLine::Get(), TEXT("MeasureFps="), FpsMeasureSeconds);
+		FpsMeasureSeconds = FMath::Max(FpsMeasureSeconds, 0.f);
+		if (FpsMeasureSeconds > 0.f)
+		{
+			GetWorldTimerManager().SetTimer(FpsMeasureTimer, this, &AWildernessCharacter::StartFpsMeasure, Delay, false);
+		}
+		const float ShotAt = Delay + FpsMeasureSeconds;
+		GetWorldTimerManager().SetTimer(AutoPhotoTimer, this, &AWildernessCharacter::Shutter, ShotAt, false);
 		GetWorldTimerManager().SetTimer(AutoQuitTimer, FTimerDelegate::CreateLambda([]()
 		{
 			FPlatformMisc::RequestExit(false, TEXT("AutoPhoto"));
-		}), Delay + 4.f, false);
+		}), ShotAt + 4.f, false);
 	}
 }
 
@@ -442,9 +451,41 @@ void AWildernessCharacter::DrawOverlay() const
 	}
 }
 
+void AWildernessCharacter::StartFpsMeasure()
+{
+	FpsFrameTimes.Reset();
+	FpsMeasureStart = FPlatformTime::Seconds();
+}
+
+void AWildernessCharacter::FinishFpsMeasure()
+{
+	const double Elapsed = FPlatformTime::Seconds() - FpsMeasureStart;
+	FpsMeasureStart = -1.0;
+	if (FpsFrameTimes.Num() == 0 || Elapsed <= 0.0)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Wilderness fps: no frames measured"));
+		return;
+	}
+	// Real (undilated) frame times. "1% low" is the frame rate of the 99th-percentile frame time.
+	TArray<float> Sorted = FpsFrameTimes;
+	Sorted.Sort();
+	const float P99 = Sorted[FMath::Min(Sorted.Num() - 1, FMath::FloorToInt32(Sorted.Num() * 0.99f))];
+	UE_LOG(LogTemp, Display, TEXT("Wilderness fps: average %.1f, 1%% low %.1f, worst frame %.1f ms, %d frames in %.1f s"),
+		FpsFrameTimes.Num() / Elapsed, 1.f / P99, Sorted.Last() * 1000.f, FpsFrameTimes.Num(), Elapsed);
+}
+
 void AWildernessCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	if (FpsMeasureStart >= 0.0)
+	{
+		FpsFrameTimes.Add(FApp::GetDeltaTime());
+		if (FPlatformTime::Seconds() - FpsMeasureStart >= FpsMeasureSeconds)
+		{
+			FinishFpsMeasure();
+		}
+	}
 
 	if (!bAwaitingGround && GetActorLocation().Z < FellOutOfWorldZ)
 	{

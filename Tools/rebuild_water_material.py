@@ -13,4 +13,4 @@ import wilderness_water  # noqa: E402
 mat = wilderness_water.build_water_material()
 unreal.log(f"Wilderness: rebuilt {mat.get_path_name()} with "
            f"{unreal.MaterialEditingLibrary.get_num_material_expressions(mat)} nodes")
-unreal.SystemLibrary.quit_editor()
+unreal.WildernessBuildLibrary.quit_editor_now()

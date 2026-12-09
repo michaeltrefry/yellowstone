@@ -19,4 +19,4 @@ for ls in landscapes:
     for name, lm in meta["landmarks"].items():
         got = unreal.WildernessBuildLibrary.sample_landscape_height(ls, lm["x_cm"], lm["y_cm"])
         unreal.log(f"Wilderness probe: {name}: expected {lm['ground_z_cm'] / 100:.1f} m got {got / 100:.1f} m")
-unreal.SystemLibrary.quit_editor()
+unreal.WildernessBuildLibrary.quit_editor_now()

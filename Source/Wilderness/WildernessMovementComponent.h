@@ -29,6 +29,9 @@ public:
 	/** True when the camera height is below the lake surface. */
 	bool IsEyeUnderwater(float EyeHeight) const;
 
+	/** The lake whose shoreline contains the character, if any. */
+	const AWildernessLake* GetCurrentLake() const { return CurrentLake.Get(); }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;

@@ -83,4 +83,4 @@ spawn(unreal.PlayerStart, (0, 0, 120), (0, 0, 0), "PlayerStart")
 if not level_editor.save_current_level():
     raise RuntimeError("save failed")
 unreal.log(f"Wilderness: built {MAP_PATH}")
-unreal.SystemLibrary.quit_editor()
+unreal.WildernessBuildLibrary.quit_editor_now()

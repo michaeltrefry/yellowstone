@@ -1,11 +1,13 @@
 ﻿#include "WildernessBuildLibrary.h"
 
+#include "ActorFactories/ActorFactory.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "CompGeom/PolygonTriangulation.h"
 #include "Components/StaticMeshComponent.h"
 #include "Editor.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "GerstnerWaterWaves.h"
 #include "IndexTypes.h"
 #include "Landscape.h"
 #include "LandscapeEdit.h"
@@ -15,6 +17,9 @@
 #include "LandscapeSubsystem.h"
 #include "Misc/FileHelper.h"
 #include "StaticMeshAttributes.h"
+#include "WaterBodyComponent.h"
+#include "WaterBodyLakeActor.h"
+#include "WaterSplineComponent.h"
 #include "WildernessLake.h"
 #include "WorldPartition/WorldPartition.h"
 
@@ -294,4 +299,109 @@ AWildernessLake* UWildernessBuildLibrary::CreateLakeSurface(const FString& Label
 	UE_LOG(LogWildernessBuild, Display, TEXT("Lake %s: %d shoreline points, %d triangles, %.2f km wide, surface %.1f m"),
 		*Label, Outline.Num(), Triangles.Num(), Bounds.GetSize().GetMax() / 100000.0, SurfaceZ / 100.0);
 	return Lake;
+}
+
+AWaterBodyLake* UWildernessBuildLibrary::CreateWaterBodyLake(const FString& Label, const TArray<FVector2D>& OutlineXY,
+	double SurfaceZ)
+{
+	UWorld* World = EditorWorld();
+	if (!World || OutlineXY.Num() < 3)
+	{
+		return nullptr;
+	}
+
+	FVector2D Centroid = FVector2D::ZeroVector;
+	for (const FVector2D& P : OutlineXY)
+	{
+		Centroid += P;
+	}
+	Centroid /= OutlineXY.Num();
+	const FTransform Transform(FVector(Centroid, SurfaceZ));
+
+	// Spawn through the plugin's actor factory, as dragging a lake into the editor does: the
+	// factory applies the lake defaults (water, static mesh and HLOD materials, underwater
+	// post process). A plain SpawnActor leaves them empty and the lake renders WorldGridMaterial.
+	UActorFactory* Factory = GEditor->FindActorFactoryForActorClass(AWaterBodyLake::StaticClass());
+	AWaterBodyLake* Lake = Factory ? Cast<AWaterBodyLake>(Factory->CreateActor(nullptr, World->GetCurrentLevel(), Transform)) : nullptr;
+	if (!Lake)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s: the water body lake factory could not spawn it"), *Label);
+		return nullptr;
+	}
+	UWaterBodyComponent* Body = Lake->GetWaterBodyComponent();
+	// The lake beds are already carved into the heightmap. The water brush that sculpts
+	// landscape clamped the whole Teton terrain into a ~120 m band at save; the build
+	// scripts also delete the WaterBrushManager the editor adds.
+	Body->bAffectsLandscape = false;
+	// Render the lake as a static mesh outside the water zone's dynamic tessellation window.
+	Body->SetWaterBodyStaticMeshEnabled(true);
+	Lake->SetActorLabel(Label);
+
+	TArray<FVector> Points;
+	Points.Reserve(OutlineXY.Num());
+	for (const FVector2D& P : OutlineXY)
+	{
+		Points.Add(FVector(P, SurfaceZ));
+	}
+	UWaterSplineComponent* Spline = Lake->GetWaterSpline();
+	Spline->SetSplinePoints(Points, ESplineCoordinateSpace::World, false);
+	for (int32 i = 0; i < Points.Num(); ++i)
+	{
+		Spline->SetSplinePointType(i, ESplinePointType::Linear, false);
+	}
+	Spline->SetClosedLoop(true, false);
+	Spline->UpdateSpline();
+	// Resize the per-point water metadata (depth, width, velocity) to the new point count,
+	// then rebuild the body's shape, collision and meshes from the spline.
+	Spline->SynchronizeWaterProperties();
+	// Setting points from code leaves the component's cached bounds at the default spline's
+	// 70 x 95 m. The lake sizes its surface and water info meshes from those bounds, so
+	// without this it renders as a small patch at the actor.
+	Spline->UpdateBounds();
+	Spline->K2_SynchronizeAndBroadcastDataChange();
+	// The broadcast rebuilds the water info meshes but not the water body static mesh (the
+	// lake's surface outside the zone's tessellation window), which would stay at the
+	// default spline's size.
+	Body->UpdateWaterBodyRenderData();
+	Lake->MarkPackageDirty();
+
+	// Swimming finds lakes through AWildernessLake's shoreline, so pair the plugin lake with
+	// one that has no surface mesh: it draws nothing and only marks the water.
+	AWildernessLake* SwimArea = World->SpawnActor<AWildernessLake>(FVector(Centroid, SurfaceZ), FRotator::ZeroRotator);
+	if (!SwimArea)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s: could not spawn its swimming area"), *Label);
+		return nullptr;
+	}
+	SwimArea->SetActorLabel(Label + TEXT("_SwimArea"));
+	SwimArea->SetShape(OutlineXY, SurfaceZ);
+	SwimArea->MarkPackageDirty();
+
+	UE_LOG(LogWildernessBuild, Display, TEXT("Water body lake %s: %d spline points, bounds %s"),
+		*Label, Spline->GetNumberOfSplinePoints(), *Lake->GetComponentsBoundingBox().ToString());
+	return Lake;
+}
+
+UGerstnerWaterWaves* UWildernessBuildLibrary::SetGerstnerWaves(AWaterBody* WaterBody, UGerstnerWaterWaveGeneratorBase* Generator)
+{
+	if (!WaterBody || !Generator)
+	{
+		return nullptr;
+	}
+	UGerstnerWaterWaves* Waves = NewObject<UGerstnerWaterWaves>(WaterBody, NAME_None, RF_Transactional);
+	Waves->GerstnerWaveGenerator = DuplicateObject(Generator, Waves);
+	Waves->RecomputeWaves(/*bAllowBPScript=*/false);
+	WaterBody->SetWaterWaves(Waves);
+	WaterBody->MarkPackageDirty();
+	UE_LOG(LogWildernessBuild, Display, TEXT("Gerstner waves on %s: %d waves, max height %.1f cm"),
+		*WaterBody->GetActorLabel(), Waves->GetGerstnerWaves().Num(), Waves->GetMaxWaveHeight());
+	return Waves;
+}
+
+void UWildernessBuildLibrary::QuitEditorNow()
+{
+	UE_LOG(LogWildernessBuild, Display, TEXT("Quitting the editor without engine shutdown"));
+	GLog->Flush();
+	fflush(nullptr);
+	FPlatformMisc::RequestExitWithStatus(/*Force=*/true, 0, TEXT("UWildernessBuildLibrary::QuitEditorNow"));
 }

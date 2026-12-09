@@ -335,8 +335,12 @@ grass), dirt (dry soil), rock and snow (Megascans Windswept Snow). Where they go
   forest floor mostly soil) with 8 m noise for patches; the Snake River's gravel bars
   (water cells outside the lake outlines) are bare, damp soil;
 - under the lodgepole and spruce-fir forest (and partly aspen) the soil is needles and
-  duff: darker and browner than the open flats (the forest share is the alpha of
-  `T_GroundCover`).
+  duff: dark red-brown in darker patches of litter, about a third as bright as the open
+  soil (the forest share is the alpha of `T_GroundCover`). This only reads with
+  `r.AutoExposure.IgnoreMaterials=1` (`Config/DefaultEngine.ini`): by default the
+  auto-exposure measures surface colour, so a frame full of dark forest floor was
+  brightened until the duff looked like pale sand. With the setting it measures the light
+  instead; the open views look the same either way.
 
 The class map arrives as `T_GroundLayers` (from `Saved/Ground/ground_layers.png`, made by
 `Tools/ground_cover.py`), blurred over about 15 m so classes fade into each other. Where two
@@ -561,7 +565,53 @@ clone; all worktrees of a clone share it):
 `Tools/view_check.sh` on the Apple M5 Max, rendered off-screen at 1920x1080 with vsync
 off. Average fps over 10 s.
 
-**With textured ground and ground cover (WILD-5, 2026-12-09), two runs: not met.**
+**With textured ground, ground cover and cheaper clouds (WILD-5, 2026-12-09), two runs.**
+Each run started once the 1-minute load had stayed under 8 for 30 s. Run 1 started at load
+6.0 with the GPU 30% busy from other programs (`ioreg` "Device Utilization %", no Unreal
+running) and ran at load 6.0–12.2 (median 8.4); run 2 started at 7.7 with the GPU 32% busy
+and ran at 6.1–10.3 (median 8.1).
+
+| View | Run 1 | Run 2 | 1% low (run 1 / run 2) |
+|---|---|---|---|
+| jenny_lake_shore | 68.9 | 69.4 | 53.1 / 53.2 |
+| sagebrush_flats | 65.9 | 65.8 | 51.9 / 50.6 |
+| forest_edge | 69.2 | 69.5 | 46.8 / 53.0 |
+| alpine_lake | 82.1 | 84.9 | 63.0 / 62.2 |
+| grand_teton_slope | 104.3 | 105.0 | 70.6 / 72.0 |
+
+Reports: `Saved/ViewCheck/20261209_184736.txt` and `20261209_185239.txt`. Every view is
+over 60 fps in both runs. What made the difference is the clouds' self-shadow samples:
+`ShadowViewSampleCountScale` 0.3 on the cloud component (engine default 1), set by
+`Tools/build_tetons.py` and `Tools/build_starter_map.py`. A/B runs at fixed views, 8 s,
+CSV medians (`r.GPUCsvStatsEnabled 1`; the cloud passes are `VolumetricCloud`,
+`VolCloudReconstruction` and `VolCloudComposeOverScene`):
+
+| Setting (on top of the WILD-15 ones) | View | GPU frame ms | Cloud ms | fps |
+|---|---|---|---|---|
+| none | sagebrush_flats | 13.71, 13.70, 13.70 | 4.79, 4.72, 4.72 | 57.8, 57.6, 57.3 |
+| `ShadowViewSampleCountScale` 0.5 | sagebrush_flats | 13.09, 12.31, 12.29 | 3.59, 3.53, 3.51 | 62.7, 62.8, 62.5 |
+| `ShadowViewSampleCountScale` 0.3 | sagebrush_flats | 11.85 | 3.04 | 65.2 |
+| none | forest_edge | 15.80, 15.37 | 5.73, 5.68 | 59.3, 60.7 |
+| `ShadowViewSampleCountScale` 0.3 | forest_edge | 13.22, 13.40 | 3.76, 3.72 | 67.7, 69.6 |
+| `ViewSampleCountScale` 0.5 | sagebrush_flats | 12.66 | 3.78 | 61.6 |
+| `ViewSampleCountScale` 0.25 | sagebrush_flats | 10.93 | 2.15 | 69.2 |
+| `r.VolumetricCloud.ViewRaySampleMaxCount` 40 | sagebrush_flats | 12.25 | 3.27 | 62.7 |
+| `ShadowViewSampleCountScale` 0.5 + `ViewRaySampleMaxCount` 48 | sagebrush_flats | 11.65 | 2.78 | 66.3 |
+| `r.VolumetricCloud.Shadow.ViewRaySampleMaxCount` 8 | sagebrush_flats | 13.37 | 4.33 | 59.6 |
+| `r.VolumetricCloud.SkyAO 0` | sagebrush_flats | 13.75 | 4.80 | 57.7 |
+| `r.VolumetricCloud.EmptySpaceSkipping 1` | sagebrush_flats | 13.72 | 4.79 | 53.5 |
+
+Fewer self-shadow samples left the clouds' grain unchanged (mean absolute high-frequency
+detail in the sky 0.146–0.148 against 0.147, out of 255) and the sky within 0.7/255 of
+the default on average; the cloud interiors are slightly brighter. Fewer view samples
+(`ViewSampleCountScale`, `ViewRaySampleMaxCount` under 64) made the cloud edges grainy
+(0.17–0.31), so they were not kept. `r.VolumetricRenderTarget.Mode` was not changed: the
+default (0) already traces at quarter resolution, and WILD-15 found mode 2 softer.
+To change the scale in an existing map without rebuilding it, set it on the Clouds actor's
+component in the editor (or with `set VolumetricCloudComponent ShadowViewSampleCountScale
+0.3` in a game run, to try a value).
+
+**Before the cloud change (WILD-5, same day), two runs: not met.**
 Each run started once the 1-minute load had stayed under 8 for 30 s. Run 1 ran at load
 5.4–7.4 (median 6.5), run 2 at 5.0–9.7 (median 7.8). With no Unreal process running, other
 programs (Screen Sharing, WebKit, WindowServer) kept the GPU 32–33% busy (`ioreg`
@@ -576,7 +626,7 @@ programs (Screen Sharing, WebKit, WindowServer) kept the GPU 32–33% busy (`ior
 | grand_teton_slope | 88.1 | 87.6 | 60.9 / 61.2 |
 
 Reports: `Saved/ViewCheck/20261209_174343.txt` and `20261209_174824.txt`. sagebrush_flats
-and forest_edge miss 60 fps by 0.5–2.5 fps.
+and forest_edge missed 60 fps by 0.5–2.5 fps.
 
 What the ground cover costs at sagebrush_flats (8 s runs, interleaved, CSV median GPU
 time): grass on 56.5 and 56.4 fps (GPU 14.3 and 13.7 ms) against grass off 58.6 and 58.1
@@ -591,11 +641,11 @@ results from the GPU (`r.AllowOcclusionQueries 0` cut it to 4.9 ms but left the 
 rate the same), so the GPU is the limit. Not kept: `r.HZBOcclusion 1` (43.6 fps),
 `r.Visibility.TaskSchedule 0` (no change).
 
-Later A/B runs could not resolve the remaining 0.5–1 ms: with the other programs keeping
-the GPU 29–43% busy, the same setting measured 50–58 fps from run to run.
+Fps alone could not resolve the remaining 0.5–1 ms: with the other programs keeping
+the GPU 29–43% busy, the same setting measured 50–58 fps from run to run, so
 `r.VolumetricFog 0`, `grass.DensityScale 0.5` and `0.6`, and `grass.CullDistanceScale 0.7`
-all fell inside that spread. Measure these again with Screen Sharing and browsers closed
-before choosing one.
+all fell inside that spread. The CSV's GPU frame time is far steadier (13.70–13.71 ms in
+three default runs), so compare settings by that.
 
 **With streaming and HLODs (WILD-7, 2026-12-09), two runs.** Forests and rocks as in
 WILD-6 but every billboard drawn (no thinning), cells streamed within 1.5 km, merged-

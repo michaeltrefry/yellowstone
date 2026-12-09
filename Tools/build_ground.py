@@ -422,8 +422,10 @@ float anyTex = max(max(has.x, has.y), max(has.z, has.w));
 float3 bc[4];
 float3 nw[4];
 float4 orm[4];
-float3 duffCol = float3(0.062, 0.043, 0.029);  // needles and duff: darker, browner than open soil
-float3 fallback[4] = { groundCol * lerp(1.0, 0.7, forest), lerp(soilCol, duffCol, forest) * (0.85 + 0.3 * micro),
+// Needles and duff: dark red-brown, in darker patches of litter. Auto-exposure brightens a
+// frame full of forest floor, so it has to be much darker than the open soil to read as duff.
+float3 duffCol = float3(0.036, 0.020, 0.009) * lerp(0.7, 1.15, patchy) * lerp(0.65, 1.2, micro);
+float3 fallback[4] = { lerp(groundCol, duffCol * 1.3, forest * 0.6), lerp(soilCol, duffCol, forest) * (0.85 + 0.3 * micro),
                        rockCol, snowCol };
 float tiles[4] = { TileGrass, TileDirt, TileRock, TileSnow };
 float match[4] = { ColourMatch, ColourMatch, ColourMatch, 0.0 };

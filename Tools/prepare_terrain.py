@@ -20,6 +20,8 @@ from PIL import Image
 from scipy import ndimage
 from skimage import measure
 
+from terrain_shores import shape_shores
+
 ROOT = Path(__file__).resolve().parents[1]
 DEM = ROOT / "SourceData/raw/USGS_13_n44w111_20250122.tif"
 OUT = ROOT / "SourceData/generated"
@@ -39,7 +41,6 @@ CENTER_LON = -110.730
 REF_ELEV_M = 2000.0
 
 MIN_LAKE_AREA_M2 = 30_000
-MAX_LAKE_DEPTH_M = 35.0
 
 LANDMARKS = {
     "GrandTeton": (43.7410, -110.8022),
@@ -127,17 +128,6 @@ def find_lakes(window, offset, rows, cols):
     return lakes
 
 
-def carve_lakes(height, lakes):
-    """Give each flat lake surface a bowl-shaped bed below the waterline."""
-    for lake in lakes:
-        mask = lake["mask"]
-        dist_m = ndimage.distance_transform_edt(mask) * QUAD_M
-        depth = MAX_LAKE_DEPTH_M * (1 - np.exp(-dist_m / 120.0))
-        depth = np.minimum(depth, np.sqrt(lake["area_m2"]) * 0.04 + 2.0)
-        bed = lake["elevation_m"] - 0.6 - depth
-        height[mask] = np.minimum(height[mask], bed[mask])
-
-
 def lake_outline(mask):
     """Largest outer contour, simplified, in landscape grid coordinates."""
     padded = np.pad(mask.astype(np.float32), 1)
@@ -176,7 +166,11 @@ def main():
     print(f"elevation {height.min():.1f} .. {height.max():.1f} m")
 
     lakes = find_lakes(window, offset, rows, cols)
-    carve_lakes(height, lakes)
+    # Carve the beds and raise the banks against the same simplified shoreline the
+    # lakes are built from, so the terrain meets the water surface along it.
+    for lake in lakes:
+        lake["outline_rc"] = lake_outline(lake["mask"])
+    shape_shores(height, lakes, QUAD_M)
 
     zmin = math.floor(height.min()) - 5.0
     zmax = math.ceil(height.max()) + 5.0
@@ -190,8 +184,7 @@ def main():
 
     lake_json = []
     for i, lake in enumerate(lakes):
-        outline = lake_outline(lake["mask"])
-        pts = [grid_to_world_cm(r, c) for r, c in outline]
+        pts = [grid_to_world_cm(r, c) for r, c in lake["outline_rc"]]
         lake_json.append({
             "name": f"Lake{i}",
             "elevation_m": lake["elevation_m"],

@@ -108,4 +108,6 @@ private:
 	/** -AutoPhoto: take one photo after a delay, then quit (smoke test). */
 	FTimerHandle AutoPhotoTimer;
 	FTimerHandle AutoQuitTimer;
+	/** -AutoPhoto ignores move and look input, so a mouse over the window can't spoil the scripted view. */
+	bool bAutoPhoto = false;
 };

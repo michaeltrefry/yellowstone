@@ -19,7 +19,7 @@ GRID_SIZE_COMPONENTS = 4  # streaming proxy = 4x4 components ~ 1.27 km
 PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 GENERATED = os.path.join(PROJECT, "SourceData", "generated")
 sys.path.insert(0, os.path.join(PROJECT, "Tools"))
-import wilderness_water  # noqa: E402
+import wilderness_plugin_water  # noqa: E402
 
 level_editor = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
 actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
@@ -224,7 +224,7 @@ def main():
         raise RuntimeError("could not disable streaming")
 
     build_sky()
-    wilderness_water.build_lakes(meta)
+    wilderness_plugin_water.build_lakes(meta)
     place_player_start(meta)
 
     if not unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True):
@@ -235,4 +235,4 @@ def main():
 
 
 main()
-unreal.SystemLibrary.quit_editor()
+unreal.WildernessBuildLibrary.quit_editor_now()

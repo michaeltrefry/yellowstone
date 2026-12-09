@@ -18,6 +18,7 @@
 #include "Misc/Paths.h"
 #include "TimerManager.h"
 #include "UnrealClient.h"
+#include "WildernessLake.h"
 #include "WildernessMovementComponent.h"
 
 namespace
@@ -124,6 +125,7 @@ void AWildernessCharacter::BeginPlay()
 	{
 		float Delay = 12.f;
 		FParse::Value(FCommandLine::Get(), TEXT("AutoPhotoDelay="), Delay);
+		bAutoPhoto = true;
 		GetWorldTimerManager().SetTimer(AutoPhotoTimer, this, &AWildernessCharacter::Shutter, Delay, false);
 		GetWorldTimerManager().SetTimer(AutoQuitTimer, FTimerDelegate::CreateLambda([]()
 		{
@@ -221,7 +223,7 @@ void AWildernessCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInpu
 
 void AWildernessCharacter::Move(const FInputActionValue& Value)
 {
-	if (bPhotoMode)
+	if (bPhotoMode || bAutoPhoto)
 	{
 		return; // Tripod: the camera stays put while composing.
 	}
@@ -232,6 +234,10 @@ void AWildernessCharacter::Move(const FInputActionValue& Value)
 
 void AWildernessCharacter::Look(const FInputActionValue& Value)
 {
+	if (bAutoPhoto)
+	{
+		return;
+	}
 	FVector2D Axis = Value.Get<FVector2D>();
 	// Slow the look down as the lens zooms in so framing stays controllable.
 	Axis *= Camera->FieldOfView / DefaultFOV;
@@ -394,11 +400,15 @@ void AWildernessCharacter::UpdateUnderwater()
 		return;
 	}
 	bEyeUnderwater = bUnder;
-	// Murky green-blue with a tight vignette: the water surface isn't drawn from below.
+	// A lake with its own surface mesh doesn't draw that surface from below, so hide it
+	// with a murky green-blue tint and a tight vignette. Water-plugin lakes (whose swim
+	// area has no mesh) draw it and add their own underwater post process.
+	const AWildernessLake* Lake = Movement ? Movement->GetCurrentLake() : nullptr;
+	const bool bTint = bUnder && Lake && Lake->GetSurface()->GetStaticMesh();
 	FPostProcessSettings& PP = Camera->PostProcessSettings;
-	PP.bOverride_SceneColorTint = bUnder;
+	PP.bOverride_SceneColorTint = bTint;
 	PP.SceneColorTint = FLinearColor(0.25f, 0.55f, 0.6f);
-	PP.bOverride_VignetteIntensity = bUnder;
+	PP.bOverride_VignetteIntensity = bTint;
 	PP.VignetteIntensity = 1.2f;
 }
 

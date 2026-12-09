@@ -1,0 +1,23 @@
+#!/bin/zsh
+# Rebuild the Tetons map from SourceData/generated (run prepare_terrain.py first).
+# Mac counterpart of build_tetons.ps1: clears the previous map, then runs
+# build_tetons.py in an unattended editor that starts on the small Wilderness map
+# so Tetons is never loaded while deleted. Rendering stays ON: landscape edit
+# layers are merged on the GPU, and with -nullrhi the terrain saves flat.
+set -e
+root=${0:A:h:h}
+engine=${UE_ROOT:-"/Users/Shared/Epic Games/UE_5.8"}
+editor="$engine/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"
+[[ -x $editor ]] || { echo "Unreal Engine 5.8 not found; set UE_ROOT to the engine install folder" >&2; exit 1; }
+
+rm -rf "$root/Content/Maps/Tetons.umap" \
+    "$root/Content/__ExternalActors__/Maps/Tetons" \
+    "$root/Content/__ExternalObjects__/Maps/Tetons" \
+    "$root/Content/Water/Lakes"
+
+# The editor's exit code is unreliable (it can crash during shutdown after a good
+# save): judge the build by the "Wilderness: built /Game/Maps/Tetons" line.
+"$editor" "$root/Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root/Tools/build_tetons.py" \
+    -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
+    grep -E 'LogPython: Error|Wilderness: |LogWildernessBuild|Traceback|Error: ' |
+    sed -E 's/^\[[^]]+\]\[[^]]+\]//' || true

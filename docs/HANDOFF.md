@@ -1,8 +1,8 @@
 # Handoff — 2026-12-08
 
-Built so far on a Windows box (UE 5.8.4, RTX GPU). Work continues on the user's
-Mac, their primary machine. Nothing here has been opened on a Mac yet, so the
-first job there is getting it to build and run (see *First steps on the Mac*).
+Started on a Windows box (UE 5.8.4, RTX GPU). Work now continues on the user's
+Mac (Apple M5 Max), their primary machine: it builds and runs there on Metal SM6
+with hardware ray tracing, Lumen and Nanite (see *Mac notes*).
 
 ## What exists
 
@@ -22,12 +22,20 @@ first job there is getting it to build and run (see *First steps on the Mac*).
   Atmosphere, volumetric clouds, real-time sky light, height fog with volumetric
   fog, and an unbound post-process volume.
 - **Lakes.** 14 lakes: Jackson, Jenny, Leigh, and every alpine lake over
-  0.03 km². Each is an `AWildernessLake`:
-  - a flat StaticMesh triangulated from the shoreline polygon;
-  - with `M_LakeWater`, a Single Layer Water material: depth absorption and
-    scattering, refraction, Lumen reflections, and drifting ripples that fade
-    with distance.
-  - The lake beds are pre-carved into the heightmap.
+  0.03 km². Each is a UE Water plugin lake (`AWaterBodyLake`) in one
+  `WaterZone` covering the map:
+  - its spline follows the shoreline polygon;
+  - geometric Gerstner waves, 0.5–6 cm each (a light breeze);
+  - `MI_TetonLakeWater` / `MI_TetonLakeWater_LOD`, instances of the plugin's
+    lake materials with less scattering, so deep water reads dark teal and the
+    shallows lighter;
+  - an `AWildernessLake` without a surface mesh over the same shoreline (labelled
+    `<lake>_SwimArea`), which is what swimming uses.
+  - The heightmap is shaped around each shoreline polygon (`Tools/terrain_shores.py`):
+    a bank at least 10 cm above the water outside it, and a bed that slopes from the
+    bank at 7° for 10 m (a beach; the waterline falls about 1 m inside the polygon)
+    and then deepens (islands left alone). No lake sculpts the terrain in the
+    editor.
 - **Player start** on the east shore of Jenny Lake, facing Grand Teton.
 
 **Player (`AWildernessCharacter`).** All input is created in code; there are no
@@ -41,8 +49,10 @@ input assets.
     the surface. While in water the component hands the engine a brushless water
     PhysicsVolume, so the stock swimming physics runs.
   - You wade until the water is about 55% of your height, then swim.
-  - Buoyancy 1.3 floats the eyes about 20 cm above the surface. If they dip under,
-    the screen gets a green-blue tint.
+  - Buoyancy 1.3 floats the eyes about 20 cm above the surface. If they dip
+    under, the plugin lake draws its surface from below and applies its own
+    underwater post process. (Old mesh lakes, still used by `test_water.py`,
+    get a green-blue tint instead.)
 - Photo mode (**P**):
   - tripod (movement locked);
   - mouse-wheel zoom, roughly 15–260 mm equivalent;
@@ -74,53 +84,38 @@ Useful views:
 | Path | What |
 | --- | --- |
 | `Source/Wilderness/` | Runtime: character, movement/swimming, lake actor, game mode. Headers at the module root (exported via `PublicIncludePaths`). |
-| `Source/WildernessEditor/` | `UWildernessBuildLibrary`, called from Python as `unreal.WildernessBuildLibrary`. It covers landscape import from .r16, streaming toggle, height sampling, and lake surface creation. |
+| `Source/WildernessEditor/` | `UWildernessBuildLibrary`, called from Python as `unreal.WildernessBuildLibrary`. It covers landscape import from .r16, streaming toggle, height sampling, mesh lake surfaces, and Water-plugin lakes and their waves. |
 | `Tools/prepare_terrain.py` | DEM GeoTIFF → `SourceData/generated/` (heightmap .r16, `teton_terrain.json` with landmarks and lake outlines, preview PNG). Finds lakes as hydro-flattened areas and carves their beds. |
 | `Tools/make_test_heightmap.py` | 1/8-scale heightmap for quick tests. |
-| `Tools/build_tetons.py` + `build_tetons.ps1` | Full map build (about 30 min). The .ps1 deletes the old map and lake meshes, then runs the .py in an unattended editor. **Windows only so far.** |
-| `Tools/wilderness_water.py` | Water material + lake surfaces (shared by the build scripts). |
-| `Tools/rebuild_water_material.py` | Rebuild only `M_LakeWater` (lakes reference it by path, no map rebuild needed). |
-| `Tools/test_water.py` | 1/8-scale test map `/Game/Test/WaterTest` with Jenny + Leigh lakes (git-ignored). |
+| `Tools/terrain_shores.py` | Carves lake beds and raises shore banks against the shoreline polygons. Called by `prepare_terrain.py`; run on its own it reshapes the existing generated heightmap (no raw DEM needed), and a second run changes nothing. Re-run `make_test_heightmap.py` after it. |
+| `Tools/build_tetons.py` + `build_tetons.sh` (Mac) / `build_tetons.ps1` (Windows) | Full map build (about 30 min). The wrapper deletes the old map, then runs the .py in an unattended editor. |
+| `Tools/wilderness_plugin_water.py` | Water-plugin lakes: zone, lakes, waves, and the look (material parameter overrides and wave settings at the top of the file). Shared by `build_tetons.py` and `test_water_plugin.py`. |
+| `Tools/test_water_plugin.py` | 1/8-scale test map `/Game/Test/WaterPluginTest` with plugin Jenny + Leigh lakes (git-ignored). Delete `Content/Test/WaterPluginTest*` and its `__ExternalActors__` / `__ExternalObjects__` folders first. About 2 min. |
+| `Tools/wilderness_water.py` | The older custom water: `M_LakeWater` and mesh lake surfaces. Still used by `test_water.py`; its lake naming is shared. |
+| `Tools/rebuild_water_material.py` | Rebuild only `M_LakeWater`. |
+| `Tools/test_water.py` | 1/8-scale test map `/Game/Test/WaterTest` with mesh Jenny + Leigh lakes (git-ignored). |
 | `Tools/probe_tetons.py` | Read-only height probe of the saved map. |
 | `Tools/build_starter_map.py` | Old flat starter map `/Game/Maps/Wilderness`. The build scripts start the editor on it so Tetons is never loaded while being deleted. |
 | `SourceData/generated/` | Committed (LFS). Rebuild maps from it without the raw download. |
 | `SourceData/raw/` | Git-ignored. The USGS tile `USGS_13_n44w111_20250122.tif` (1/3 arc-second, about 396 MB, public domain, from the USGS National Map downloader). Only needed to re-run `prepare_terrain.py`. |
 
-## First steps on the Mac
+## Mac notes
 
-1. **Get the repo.** Run `git lfs install`, then clone
-   `https://github.com/michaeltrefry/yellowstone`. Maps, assets and the generated
-   heightmap are all in LFS, about 550 MB.
-2. **Install the engine and Xcode.**
-   - Unreal Engine 5.8 from the Epic Games Launcher. It installs to
-     `/Users/Shared/Epic Games/UE_5.8` by default.
-   - The Xcode version the 5.8 release notes ask for.
-3. **Build the editor.**
-   - Either open `Wilderness.uproject` and accept the module rebuild prompt,
-   - or run:
-     `"/Users/Shared/Epic Games/UE_5.8/Engine/Build/BatchFiles/Mac/Build.sh" WildernessEditor Mac Development -Project="$PWD/Wilderness.uproject" -WaitMutex`
-4. **Check the rendering settings.** `Config/DefaultEngine.ini` targets Windows
-   DX12 / SM6 and turns on hardware ray tracing (`r.RayTracing`,
-   `r.Lumen.HardwareRayTracing`).
-   - Check what Metal supports on this Mac and UE 5.8.
-   - Where hardware ray tracing isn't available, Lumen should fall back to
-     software tracing. Confirm that reflections on the lakes still look right.
-   - Add a `[/Script/MacTargetPlatform.MacTargetSettings]` section if needed
-     (Metal SM6 for Nanite / Lumen / virtual shadow maps).
-5. **Play it.** Run the game, swim in Jenny Lake, take a photo, and look at it.
-   For scripted runs, the game binary is
-   `UnrealEditor.app/Contents/MacOS/UnrealEditor <uproject> -game ...`.
-6. **Port the Windows-only build scripts.**
-   - Port `Tools/build_tetons.ps1` to a shell script. Its logic: find the
-     engine, delete `Content/Maps/Tetons.umap`, the Tetons folders under
-     `Content/__ExternalActors__/Maps` and `Content/__ExternalObjects__/Maps`,
-     and `Content/Water/Lakes`. Then run the editor on `/Game/Maps/Wilderness`
-     with `-ExecutePythonScript=Tools/build_tetons.py -unattended -nosplash`
-     and rendering on.
-   - The Python venv: `uv venv Tools/.venv --python 3.12`, then
-     `uv pip install --python Tools/.venv/bin/python numpy scipy tifffile imagecodecs pillow scikit-image`.
-     These packages are only needed for `prepare_terrain.py` and
-     `make_test_heightmap.py`.
+- **Build the editor:**
+  `"/Users/Shared/Epic Games/UE_5.8/Engine/Build/BatchFiles/Mac/Build.sh" WildernessEditor Mac Development -Project="$PWD/Wilderness.uproject" -WaitMutex`
+- **Rendering.** The engine's Mac defaults already target Metal SM5 + SM6 with
+  ray tracing, so no Mac section in `DefaultEngine.ini` is needed.
+- **Game runs:** `UnrealEditor.app/Contents/MacOS/UnrealEditor <uproject> [map] -game -windowed -ResX=1920 -ResY=1080 ...`.
+- **Shutdown crash.** On the Mac the editor crashes during its own shutdown
+  (Slate / ICU teardown), after the save, and the crash reporter shows a dialog
+  and uploads a report. The build scripts therefore end with
+  `unreal.WildernessBuildLibrary.quit_editor_now()`, which flushes the log and
+  exits with code 0 without the engine shutdown. Use it, not
+  `quit_editor()`, in new editor scripts.
+- **LFS in a worktree:** run `git lfs checkout` there to materialise the maps.
+- **Python venv** (only for `prepare_terrain.py` and `make_test_heightmap.py`):
+  `uv venv Tools/.venv --python 3.12`, then
+  `uv pip install --python Tools/.venv/bin/python numpy scipy tifffile imagecodecs pillow scikit-image`.
 
 ## Traps already hit (don't repeat)
 
@@ -131,14 +126,37 @@ Useful views:
 - **Streaming.** With World Partition streaming on, the player spawned before the
   terrain streamed in and fell through it. Streaming stays off until foliage and
   HLODs arrive. When it comes back, use long loading ranges and HLODs.
-- **The UE Water plugin was removed.**
-  - Lakes created from code only rendered a small patch at their centroid,
-    whatever was tried: factory spawn, spline broadcast, zone rebuild, smaller
-    zone, water-info cvars.
-  - Its auto-spawned `WaterBrushManager` clamped the whole terrain into a
-    roughly 120 m band at save.
-  - Don't bring it back for rivers without first testing it on the 1/8-scale
-    map.
+- **Water-plugin lakes from code** (all handled in
+  `UWildernessBuildLibrary::CreateWaterBodyLake`):
+  - Spawn through the plugin's actor factory, not `SpawnActor`, or the lake has
+    no materials and renders `WorldGridMaterial`.
+  - After setting spline points, call `UpdateBounds()` on the spline. Otherwise
+    its cached bounds stay at the default 70 × 95 m spline and the lake renders
+    as a small patch at its centroid.
+  - Then call `UpdateWaterBodyRenderData()`, or the static mesh used outside
+    the zone's tessellation window stays at the default size.
+  - The editor adds a `WaterBrushManager` with the first lake even with
+    `bAffectsLandscape` off. Left in, it clamped the whole terrain into a
+    roughly 120 m band at save. `build_lakes()` deletes it.
+  - `WaterWavesAsset` isn't exposed to Python, so each lake gets its own waves
+    through `SetGerstnerWaves`.
+  - The zone's water info texture masks each lake's edge. At the default 1024²
+    (about 20 m per texel over the map) lakes whose shore meets flat ground get a
+    staircase edge; the zone uses 4096² (about 5 m). The GPU memory this costs
+    wasn't measured (RHI memory stats read 0 in this build); an estimate is
+    128–256 MB.
+- **Shoreline "folded under".** Outside a lake's shoreline the plugin keeps the
+  water at lake level, but pushes it under the ground wherever the ground is at or
+  below the water; the drop shows as a fold at the shore. The DEM's flat lake area
+  extended past our simplified shoreline, and the old mask-based carve dug outside
+  it, so the ground beside the shore sat at or below the water. A steep step at the
+  shore (over ~0.5 m across one 2.5 m quad) also shows as dark wedges, because the
+  water info texture (4096 texels over 20 km) knows the shoreline only to ~5 m; the
+  ground has to cross the water level gently.
+  `terrain_shores.py` fixes this in the heightmap. If a new water body shows the
+  fold, check the ground just outside its shoreline first.
+- **`-ExecutePythonScript` exits as soon as the script returns**, so editor tick
+  callbacks registered from the script never run. Do the work synchronously.
 - **`MaterialEditingLibrary.delete_all_material_expressions` doesn't delete custom
   output nodes.** Rebuilding `M_LakeWater` left two Single Layer Water outputs,
   the material failed to compile, and the lakes rendered as the grey checker.
@@ -158,10 +176,17 @@ Useful views:
   close up it looks like smooth felt.
 - **Photos.** Captures are at window resolution. A high-res option
   (`HighResShot`-style) is still to do.
+- **Leigh Lake's dilated water-info mesh is sometimes empty** after a build
+  (`DilatedWaterInfoMeshComponent` with no mesh in the `test_water_plugin.py`
+  log). Jenny is always fine and Leigh renders normally in photos; the effect,
+  if any, would be at the shoreline. Not investigated.
+- **The Water plugin is Experimental** in UE 5.8.
+- **Small yellow-green blob in the water reflection** when swimming in Jenny
+  Lake (the swimming view above, just below centre). Not investigated.
 
 ## Roadmap (agreed with the user, roughly in order)
 
-1. **Mac bring-up** (above).
+1. ~~**Mac bring-up.**~~ Done; Water-plugin lakes also done.
 2. **Ground cover and forests.**
    - Real textures and PCG-placed grass, sagebrush, lodgepole pine,
      Engelmann spruce, aspen and rocks, by elevation and slope.

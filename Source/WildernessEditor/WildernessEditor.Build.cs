@@ -22,6 +22,7 @@ public class WildernessEditor : ModuleRules
 			"GeometryCore",
 			"MeshDescription",
 			"StaticMeshDescription",
+			"Water",
 			"Wilderness",
 		});
 	}

@@ -63,4 +63,4 @@ spawn(unreal.PlayerStart, (start["x_cm"], start["y_cm"], start["ground_z_cm"] + 
 if not unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True):
     raise RuntimeError("save failed")
 unreal.log("Wilderness water: saved " + MAP)
-unreal.SystemLibrary.quit_editor()
+unreal.WildernessBuildLibrary.quit_editor_now()

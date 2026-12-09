@@ -98,7 +98,7 @@ Useful views:
 | `Tools/check_fab.py` | Fails if Fab / Megascans content or a built World Partition HLOD is committed (see *Keeping Fab content out of git*). Run it bare for the whole tree, or with `--staged`. Tests: `python3 Tools/test_check_fab.py`. |
 | `Tools/install_hooks.sh` | One-time setup, `sh Tools/install_hooks.sh`: installs a pre-commit hook that runs `check_fab.py --staged`. |
 | `Tools/probe_tetons.py` | Read-only height probe of the saved map. |
-| `Tools/test_views.py` + `view_check.sh` | The five fixed test views (Jenny Lake shore, sagebrush flats, forest edge, alpine lake, Grand Teton slope) and the check that photographs each and logs its frame rate, rendered off-screen at exactly 1920x1080 with vsync off (`Tools/view_check.sh [view]`, about 4 min). Report and per-view game logs in `Saved/ViewCheck/`. "1% low" is the frame rate at the 99th-percentile frame time. |
+| `Tools/test_views.py` + `view_check.sh` | The five fixed test views (Jenny Lake shore, sagebrush flats, forest edge, alpine lake, Grand Teton slope) and the check that photographs each and logs its frame rate, rendered off-screen at exactly 1920x1080 with vsync off (`Tools/view_check.sh [view]`, about 4 min). Report and per-view game logs in `Saved/ViewCheck/`. "1% low" is the frame rate at the 99th-percentile frame time. `EXTRA_CMDS='cvar value,...'` appends console commands to the run, to A/B a setting without editing config (`WARMUP` / `MEASURE` set the seconds). |
 | `Tools/build_starter_map.py` | Old flat starter map `/Game/Maps/Wilderness`. The build scripts start the editor on it so Tetons is never loaded while being deleted. |
 | `SourceData/generated/` | Committed (LFS). Rebuild maps from it without the raw download. |
 | `SourceData/raw/` | Git-ignored. The USGS tile `USGS_13_n44w111_20250122.tif` (1/3 arc-second, about 396 MB, public domain, from the USGS National Map downloader). Only needed to re-run `prepare_terrain.py`. |
@@ -201,11 +201,24 @@ clone; all worktrees of a clone share it):
 - **Every full map rebuild rewrites about 400 MB of LFS objects.** GitHub LFS
   quota is finite, so don't push map rebuilds casually.
 
-## Frame-rate baseline
+## Frame rate
 
-`Tools/view_check.sh` on the Apple M5 Max, 2026-12-08, bare terrain (no grass,
-rocks or trees yet), rendered off-screen at 1920x1080 with vsync off. Average fps
-over 10 s, two runs (they differ by under 10%):
+`Tools/view_check.sh` on the Apple M5 Max, bare terrain (no grass, rocks or trees yet),
+rendered off-screen at 1920x1080 with vsync off. Average fps over 10 s.
+
+**Current (2026-12-08, with the WILD-15 settings below), two runs:**
+
+| View | Run 1 | Run 2 | 1% low (run 2) |
+|---|---|---|---|
+| jenny_lake_shore | 84.0 | 83.5 | 60.9 |
+| sagebrush_flats | 80.3 | 80.8 | 60.2 |
+| forest_edge | 78.8 | 78.7 | 59.3 |
+| alpine_lake | 96.2 | 96.2 | 67.5 |
+| grand_teton_slope | 109.8 | 110.1 | 77.6 |
+
+Reports: `Saved/ViewCheck/20261208_233613.txt` and `20261208_233945.txt`.
+
+**Before (WILD-2 baseline), two runs:**
 
 | View | Run 1 | Run 2 | 1% low (run 2) |
 |---|---|---|---|
@@ -215,9 +228,70 @@ over 10 s, two runs (they differ by under 10%):
 | alpine_lake | 61.4 | 60.7 | 40.5 |
 | grand_teton_slope | 71.3 | 70.4 | 44.4 |
 
-Three views are already under the 60 fps target (WILD-F1 E4) before any foliage.
 A 1920x1080 window doesn't fit the MacBook screen (1728x1117 points), so in a
 window the game renders smaller and runs faster than these numbers.
+
+### Where the frame time went (WILD-15)
+
+The game is GPU-bound: at sagebrush_flats the game thread takes 1.4 ms and the GPU
+17–19 ms a frame (CSV profile, median). **The volumetric clouds took about 8.5 ms of
+that**: with `r.VolumetricCloud 0` the GPU frame fell to 9.9 ms. Everything else
+(Lumen, shadows, water, fog, TSR, post) is the other ~10 ms, and no single setting
+there saved more than 1 ms.
+
+The settings are in `Config/DefaultEngine.ini` `[SystemSettings]` (editor, `-game` runs
+and packaged builds), each with a comment. GPU time is the CSV median at
+sagebrush_flats, compared with a default run in the same session:
+
+| Setting | GPU time saved | Why |
+|---|---|---|
+| `r.VolumetricCloud.ViewRaySampleMaxCount=64` (default 768) | about 3 ms (19.0 vs 21.8 ms alone; 14.1 vs 16.8–18.4 ms in a later session) | Fewer ray-march steps on long rays towards the horizon. 256 and 128 saved 0 and about 1 ms. |
+| `r.VolumetricCloud.ShadowMap=0` | 2.8 ms (14.3 → 11.4 ms with the other settings) | Turns off the cloud shadow map on the sun. No cloud shadow was visible on the ground at any test view (photos differ by under 2/255 on average). Set it to 1 to bring cloud shadows back. |
+| `r.SkyLight.RealTimeReflectionCapture.VolumetricCloudResolutionDivider=2` and `...TimeSlice.SkyCloudCubeFacePerFrame=1` | about 0 ms on average; 1% low 43 → 52 fps | The real-time sky light capture traced clouds in all six cube faces on its update frames, which made the periodic slow frames. |
+
+All three together: 11.4 ms against 16.8–19.1 ms for default runs (about 6–7 ms,
+sagebrush_flats 52 → 80 fps). Every view gained 26–40 fps (run 2 against run 2).
+Side by side with the WILD-2 photos the five views look the same; at 100% zoom the
+clouds over grand_teton_slope show slightly more grain (the lower sample cap).
+
+**Tried and not kept** (GPU time change at sagebrush_flats):
+
+- `r.VolumetricRenderTarget.Mode 2` with `r.VolumetricRenderTarget.Scale` 0.5–0.7: saved
+  2.5–4 ms more, but the clouds were visibly softer. Mode 2 at scale 1 cost 2 ms more;
+  `r.VolumetricRenderTarget 0` cost 9 ms more.
+- No change (under 1 ms): cloud shadow-map resolution 1024 and 64 samples,
+  `r.VolumetricCloud.SkyAO 0`, `Shadow.ViewRaySampleMaxCount 16`, `EmptySpaceSkipping 1`,
+  `DisableCompute 1`, `DistanceToSampleMaxCount 30`, `StepSizeOnZeroConservativeDensity 2`
+  on top of the sample cap, `r.Lumen.HardwareRayTracing 0`, `sg.GlobalIlluminationQuality 2`,
+  `r.Shadow.Virtual.Enable 0`, `ResolutionLodBiasDirectional 1`,
+  `NonNanite.IncludeInCoarsePages 0`, `r.VolumetricFog.GridPixelSize 16`,
+  `r.MotionBlurQuality 0`.
+- About 1 ms but changes the clouds' look: `EnableAerialPerspectiveSampling 0` (distant
+  clouds lose the atmosphere's haze), `EnableDistantSkyLightSampling 0` (cloud undersides
+  greyer).
+- Screen percentage: TSR's automatic screen percentage already renders below 1080p (a
+  run at `r.ScreenPercentage 75` matched the default; 100 cost 5 ms more). 50 saved
+  3 ms but blurs the whole image; left at the default.
+
+### Measuring on the Mac (traps)
+
+- **Close or wait out other heavy work.** Another process compiling (load average 15–35)
+  dropped runs to 15–45 fps while the GPU time stayed the same: the game threads get
+  starved. Check `uptime` first; run-to-run noise on a quiet machine is about ±1.5 ms of
+  GPU time.
+- **Per-pass GPU timings on Metal are not reliable.** An Unreal Insights trace
+  (`-trace=gpu,frame -tracefile=x.utrace`, then
+  `UnrealInsights -OpenTraceFile=x.utrace -NoUI -AutoQuit
+  "-ExecOnAnalysisCompleteCmd=TimingInsights.ExportTimingEvents out.csv -threads=GPU0-Graphics0 -columns=TimerName,StartTime,EndTime,Duration,Depth"`)
+  gives per-pass events, but they interleave: TSR showed 0.02 ms, and virtual shadow
+  maps showed 0.5 ms in one trace and 5 ms in another, while turning them off saved
+  under 1 ms. Use the trace to find candidates, and on/off A/B runs to measure them.
+- **Whole-frame GPU time** comes from the CSV profiler: add `csvprofile start` to
+  `EXTRA_CMDS`; the CSV in `Saved/Profiling/CSV/` has `GPUTime`, `GameThreadTime` and
+  `RenderThreadTime` per frame. `-csvGpuStats` / `r.GPUCsvStatsEnabled` add no per-pass
+  columns on Metal.
+- Console variables queried through `-ExecCmds` (a name without a value) print nothing
+  to the log.
 
 ## Known issues
 

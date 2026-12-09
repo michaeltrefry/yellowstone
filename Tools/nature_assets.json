@@ -1,0 +1,115 @@
+{
+  "about": "Which Fab model each kind of plant, rock and ground surface uses. Swap a model by editing its path here; nothing else names Fab assets. Paths are Unreal package paths (/Game/...). An empty list means the kind is not downloaded yet; docs/FAB_ASSETS.md says what to add. Kinds with collision true block the player (E5). 'far' meshes replace 'near' ones in the distance.",
+  "kinds": {
+    "grass": {
+      "collision": false,
+      "near": [
+        "/Game/FC_BirchTreeSample/Lowland_PlantModels/FC_GrassGround/GrassGround_01/SM_GrassGround_01",
+        "/Game/FC_BirchTreeSample/Lowland_PlantModels/FC_GrassGround/GrassGround_02/SM_GrassGround_02",
+        "/Game/FC_BirchTreeSample/Lowland_PlantModels/FC_CloverGround/SM_CloverGround_01"
+      ],
+      "far": []
+    },
+    "wildflowers": {
+      "collision": false,
+      "near": [],
+      "far": []
+    },
+    "sagebrush": {
+      "collision": false,
+      "near": [],
+      "far": []
+    },
+    "lodgepole_pine": {
+      "collision": true,
+      "near": [
+        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_A",
+        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_B",
+        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_C",
+        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_D"
+      ],
+      "far": [
+        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_1",
+        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_2",
+        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_3",
+        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_4",
+        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_5"
+      ]
+    },
+    "engelmann_spruce": {
+      "collision": true,
+      "near": [
+        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_E",
+        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_F",
+        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_G",
+        "/Game/Megaplant_Library/Tree_Himalayan_Cedar/Tree_Himalayan_Cedar_01/Tree_Himalayan_Cedar_01_H"
+      ],
+      "far": [
+        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_6",
+        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_7",
+        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_8",
+        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_9",
+        "/Game/Pine_Imposter_Pack/Meshes/Imposter/SM_Imposter_10"
+      ]
+    },
+    "aspen": {
+      "collision": true,
+      "near": [
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_01/SM_BirchTree_01",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_02/SM_BirchTree_02",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_03/SM_BirchTree_03",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_04/SM_BirchTree_04",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_05/SM_BirchTree_05",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_06/SM_BirchTree_06",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_07/SM_BirchTree_07",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_08/SM_BirchTree_08"
+      ],
+      "far": []
+    },
+    "aspen_young": {
+      "collision": false,
+      "near": [
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchSapling_01/SM_BirchTree_Sapling_01",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchSapling_02/SM_BirchTree_Sapling_02",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchSapling_03/SM_BirchTree_Sapling_03",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchSeedling_01/SM_BirchTree_Seedling_01"
+      ],
+      "far": []
+    },
+    "boulders": {
+      "collision": true,
+      "near": [],
+      "far": []
+    },
+    "scree": {
+      "collision": false,
+      "near": [],
+      "far": []
+    },
+    "cliff_rock": {
+      "collision": true,
+      "near": [],
+      "far": []
+    },
+    "terrain_grass": {
+      "collision": false,
+      "near": [],
+      "far": []
+    },
+    "terrain_dirt": {
+      "collision": false,
+      "near": [],
+      "far": []
+    },
+    "terrain_rock": {
+      "collision": false,
+      "near": [],
+      "far": []
+    },
+    "terrain_snow": {
+      "collision": false,
+      "near": [],
+      "far": []
+    }
+  }
+}

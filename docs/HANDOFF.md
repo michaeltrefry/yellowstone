@@ -97,6 +97,7 @@ Useful views:
 | `Tools/rebuild_water_material.py` | Rebuild only `M_LakeWater`. |
 | `Tools/test_water.py` | 1/8-scale test map `/Game/Test/WaterTest` with mesh Jenny + Leigh lakes (git-ignored). |
 | `Tools/check_fab.py` | Fails if Fab / Megascans content or a built World Partition HLOD is committed (see *Keeping Fab content out of git*). Run it bare for the whole tree, or with `--staged`. Tests: `python3 Tools/test_check_fab.py`. |
+| `Tools/nature_assets.json` + `nature_assets.py` | The Fab asset table: which model each kind of plant, rock and ground surface uses (see [FAB_ASSETS.md](FAB_ASSETS.md) for what is in use and what to add). Placement scripts take paths only from here. `Tools/check_nature_assets.py` (editor script) logs which kinds this checkout has; `build_tetons.py` logs the same at the start. Tests: `python3 Tools/test_nature_assets.py`. |
 | `Tools/install_hooks.sh` | One-time setup, `sh Tools/install_hooks.sh`: installs a pre-commit hook that runs `check_fab.py --staged`. |
 | `Tools/probe_tetons.py` | Read-only height probe of the saved map. |
 | `Tools/test_views.py` + `view_check.sh` | The five fixed test views (Jenny Lake shore, sagebrush flats, forest edge, alpine lake, Grand Teton slope) and the check that photographs each and logs its frame rate, rendered off-screen at exactly 1920x1080 with vsync off (`Tools/view_check.sh [view]`, about 4 min). Report and per-view game logs in `Saved/ViewCheck/`. "1% low" is the frame rate at the 99th-percentile frame time. `EXTRA_CMDS='cvar value,...'` appends console commands to the run, to A/B a setting without editing config (`WARMUP` / `MEASURE` set the seconds). |
@@ -199,16 +200,17 @@ clone; all worktrees of a clone share it):
   `.uasset` / `.umap` whose name table has the class `WorldPartitionHLOD` (the built HLOD actor), `HLODActorExternalResources` (its separate resources package with the meshes, materials and textures) or `HLODProxy`. Unstage both HLOD packages if it trips.
   The check reads the real bytes through the LFS object store (the staged blob is only a
   pointer). The HLOD *layer* assets (`Tetons_HLODLayer_*`) are class `HLODLayer`: allowed.
-- **Adding a Fab pack safely.** Install it with the editor's Fab plugin, which imports
-  into `Content/Fab/` (git-ignored). A pack added from the Epic Games Launcher ("Add to
-  Project") lands in `Content/<PackName>/`: in the Content Browser, drag that folder under
-  `Content/Fab/` (Move here) so references are fixed up, then delete the empty folder
-  and its redirectors. The check fails on any top-level `Content/` entry that is not in
+- **Adding a Fab pack safely.** The editor's Fab plugin imports into `Content/Fab/`; a
+  pack added from the Epic Games Launcher ("Add to Project") lands in
+  `Content/<PackName>/`. Both are git-ignored: `.gitignore` ignores every top-level
+  `Content/` entry except the project's own folders. Leave packs where they land and
+  put their paths in `Tools/nature_assets.json`. The check also fails on any top-level `Content/` entry that is not in
   `OWN_CONTENT_DIRS` (top of `Tools/check_fab.py`: Maps, Terrain, Water, Nature, PCG,
   `__ExternalActors__`, `__ExternalObjects__`, Test), so a Launcher pack cannot be
   committed by accident.
 - **Adding our own top-level `Content/` folder:** add its lowercase name to
-  `OWN_CONTENT_DIRS` in the same commit.
+  `OWN_CONTENT_DIRS` and a `!/Content/<Folder>/` line to `.gitignore` in the same commit
+  (`Tools/test_nature_assets.py` checks the two lists match).
 - Not confirmed (engine HLOD build source is not in the Mac install; nothing was run):
   the folder built HLOD resources are saved to. The check therefore also blocks any
   `HLOD`-named folder, and the actor-class test catches the actor package wherever it is.

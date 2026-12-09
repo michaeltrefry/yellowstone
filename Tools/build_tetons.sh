@@ -19,5 +19,5 @@ rm -rf "$root/Content/Maps/Tetons.umap" \
 # save): judge the build by the "Wilderness: built /Game/Maps/Tetons" line.
 "$editor" "$root/Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root/Tools/build_tetons.py" \
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
-    grep -E 'LogPython: Error|Wilderness: |LogWildernessBuild|Traceback|Error: ' |
+    grep -E 'LogPython: Error|Wilderness: |Wilderness nature: |LogWildernessBuild|Traceback|Error: ' |
     sed -E 's/^\[[^]]+\]\[[^]]+\]//' || true

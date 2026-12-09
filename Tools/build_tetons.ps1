@@ -29,5 +29,5 @@ foreach ($p in @(
 
 & $editor "$root\Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root\Tools\build_tetons.py" `
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
-    Select-String -Pattern 'LogPython: Error|Wilderness: |LogWildernessBuild|Traceback|Error: ' |
+    Select-String -Pattern 'LogPython: Error|Wilderness: |Wilderness nature: |LogWildernessBuild|Traceback|Error: ' |
     ForEach-Object { $_.Line -replace '^\[[^\]]+\]\[[^\]]+\]', '' }

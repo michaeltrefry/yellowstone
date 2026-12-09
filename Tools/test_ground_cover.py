@@ -18,10 +18,11 @@ VERTEX_CM = 250.0  # the landscape's vertex spacing: Unreal evaluates the grass 
 
 
 def synthetic():
-    """Meadow, with a sagebrush west half, a bare-rock strip, a water strip (no lake) and
-    a diamond-shaped lake in the meadow."""
+    """Meadow, with a sagebrush west half, a lodgepole stand, a bare-rock strip, a water
+    strip (no lake) and a diamond-shaped lake in the meadow."""
     cls = np.full((N, N), IDS["meadow"], np.uint8)
     cls[:, :30] = IDS["sagebrush"]
+    cls[30:50, 10:20] = IDS["lodgepole_pine"]
     cls[80:, :] = IDS["bare_rock"]
     cls[60:66, :] = IDS["water"]
     lake = [(70000.0, 10000.0), (90000.0, 30000.0), (70000.0, 50000.0), (50000.0, 30000.0)]
@@ -69,6 +70,11 @@ class Synthetic(unittest.TestCase):
         np.testing.assert_allclose(rock / 255.0, gc.LAYERS["bare_rock"], atol=0.01)
         self.assertGreater(self.layers[15, 50, 2], self.layers[15, 10, 2])  # meadow grassier than sage
 
+    def test_forest_floor(self):
+        # Alpha is the forest share: 1 under the lodgepole stand, 0 on the open sagebrush.
+        self.assertEqual(self.cover[40, 15, 3], 255)
+        self.assertEqual(self.cover[15, 10, 3], 0)
+
     def test_edges_blend(self):
         # Across the sagebrush/meadow edge (column 30) the sagebrush cover falls over a few cells.
         row = self.cover[15, 25:36, 2].astype(int)
@@ -86,11 +92,11 @@ class Synthetic(unittest.TestCase):
         rng = np.random.default_rng(1)
         x, y = points_in(self.grid.lakes[0], 2000, rng)
         self.assertGreater(len(x), 1000)
-        self.assertEqual(gc.sample_bilinear(self.cover, self.grid, x, y).max(), 0.0)
-        self.assertEqual(vertex_values(self.cover, self.grid, x, y).max(), 0.0)
+        self.assertEqual(gc.sample_bilinear(self.cover, self.grid, x, y)[:, :3].max(), 0.0)
+        self.assertEqual(vertex_values(self.cover, self.grid, x, y)[:, :3].max(), 0.0)
         # ... and the outline's own vertices.
         poly = self.grid.lakes[0]
-        self.assertEqual(gc.sample_bilinear(self.cover, self.grid, poly[:, 0], poly[:, 1]).max(), 0.0)
+        self.assertEqual(gc.sample_bilinear(self.cover, self.grid, poly[:, 0], poly[:, 1])[:, :3].max(), 0.0)
 
     def test_cover_returns_past_the_clearing(self):
         # 60 m east of the lake's east corner (90000, 30000) the meadow cover is back.
@@ -129,8 +135,8 @@ class RealMap(unittest.TestCase):
             x = np.concatenate([x, poly[:, 0]])
             y = np.concatenate([y, poly[:, 1]])
             with self.subTest(lake=i):
-                self.assertEqual(gc.sample_bilinear(self.cover, self.grid, x, y).max(), 0.0)
-                self.assertEqual(vertex_values(self.cover, self.grid, x, y).max(), 0.0)
+                self.assertEqual(gc.sample_bilinear(self.cover, self.grid, x, y)[:, :3].max(), 0.0)
+                self.assertEqual(vertex_values(self.cover, self.grid, x, y)[:, :3].max(), 0.0)
 
     def test_classes_present(self):
         cells = self.grid.cells

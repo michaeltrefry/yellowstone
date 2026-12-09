@@ -16,7 +16,9 @@ nature_placement.py: Unreal's Python has no numpy, so this runs before the edito
   ground_cover.png   RGBA, how dense the landscape grass grows (0..1 of each grass type's
                      full density; the material also thins it on steep ground, rock and
                      snow):
-                       R  grass   G  wildflowers   B  sagebrush   A  unused (0)
+                       R  grass   G  wildflowers   B  sagebrush
+                       A  forest: how much of the ground is under trees (the material
+                          gives it a needle-and-duff soil, darker and browner)
 
 Both are GROUND_TEXELS square (the class grid padded to a power of two, so the textures
 get mipmaps), texel (col, row) = class cell (col, row): row 0 is north (world -Y),
@@ -80,6 +82,9 @@ COVER = {
     "snow": (0.0, 0.0, 0.0),
     "water": (0.0, 0.0, 0.0),
 }
+
+# Per class: forest share (the cover map's alpha).
+FOREST = {"lodgepole_pine": 1.0, "spruce_fir": 1.0, "aspen": 0.4}
 
 FAB_LIBRARY = Path.home() / "Library/Application Support/com.epicgames.eglv2/FabLibrary"
 SNOW_SOURCE = "Windswept Snow-0bf606e0/windswept_snow_uephfgudy_8k"
@@ -177,7 +182,8 @@ def build(grid: Grid):
     cover[water] = 0.0
     clear = grow(lake_cells(grid), LAKE_CLEAR_CELLS)
     cover[clear] = 0.0
-    cover = np.concatenate([cover, np.zeros(cover.shape[:2] + (1,), dtype=cover.dtype)], axis=-1)
+    forest = blur(per_class(grid, {k: (v,) for k, v in FOREST.items()}, 1), EDGE_BLUR_CELLS)
+    cover = np.concatenate([cover, forest.astype(cover.dtype)], axis=-1)
     layers_tex, cover_tex = to_texture(layers), to_texture(cover)
     # Padding repeats the edge; the lake clearing must survive quantisation exactly.
     return layers_tex, cover_tex

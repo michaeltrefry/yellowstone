@@ -333,7 +333,10 @@ grass), dirt (dry soil), rock and snow (Megascans Windswept Snow). Where they go
 - snow above the snowline (about 3050 m) and on snow cells, on gentle slopes only;
 - elsewhere grass or dirt, by how grassy each class is (meadow, wetland, aspen grassy;
   forest floor mostly soil) with 8 m noise for patches; the Snake River's gravel bars
-  (water cells outside the lake outlines) are bare, damp soil.
+  (water cells outside the lake outlines) are bare, damp soil;
+- under the lodgepole and spruce-fir forest (and partly aspen) the soil is needles and
+  duff: darker and browner than the open flats (the forest share is the alpha of
+  `T_GroundCover`).
 
 The class map arrives as `T_GroundLayers` (from `Saved/Ground/ground_layers.png`, made by
 `Tools/ground_cover.py`), blurred over about 15 m so classes fade into each other. Where two
@@ -344,7 +347,26 @@ blend softens, since the detail is too small to see.
 **No visible repeat.** Up close each layer is sampled three times at random offsets
 (stochastic tiling on a triangle grid); past about 60 m once, at a six times larger scale.
 Noise at 40 m and 450 m varies the colour. Steep rock is projected from three sides
-(triplanar, 7 m tiles), so cliffs are not stretched. Each texture's colour is moved to the
+(triplanar, 4 m tiles), so cliffs are not stretched.
+
+**Blurred stripes up close (fixed).** The Granite Formations textures are made tileable
+by mirroring and blurring a band about 40 texels wide along their edges. Tiled at 2.5 m,
+that band showed as blurred stripes 15 cm wide on the ground. A stochastic tap within
+3.5% of its texture's edge now gives way to the other two. The single far tap and the
+triplanar rock still cross the band, but at their distance the mips hide it. The texture
+coordinates also come from the world position wrapped to 120 m in double precision
+(`UVWrapM`, a whole number of every tile size; the build checks this): far from the map
+origin a float position is only good to about a millimetre, a texel of the near textures.
+
+**Rock at cliff scale.** From a few hundred metres the 4 m rock texture is down to its
+small mips and the 10 m elevation data is smooth, so cliffs read as grey clay. The rock
+layer adds, in the same HLSL: the rock texture again at 40 m tiles (its shading, its
+height as dark cracks, and its normal at twice the strength), horizontal strata 3.5 m
+apart bent by noise, light and dark rock in patches of about 30 m, and streaks down
+steep faces. The near normal map is 1.6 times as strong. These are parameters on the
+material (`RockMacroTileM`, `RockMacroAmount`, `RockStrataM`, `RockNormalStrength`).
+
+Each texture's colour is moved to the
 earlier plain colour of its ground (sage, soil, grey granite): the Granite Formations sets
 are a bright desert, and the Tetons are not.
 
@@ -363,8 +385,10 @@ the terrain looks exactly as before WILD-5.
 `LGT_Sagebrush`), one variety per mesh in the table's grass, wildflowers and sagebrush
 kinds. Unreal grows them around the camera from the material's grass output: the density
 map `T_GroundCover` (`Saved/Ground/ground_cover.png`), thinned on rock, snow and steep
-ground and patchy at 15 m. They never collide, and they stop drawing at 50 m (grass), 35 m
-(flowers) and 100 m (sagebrush); grass and flowers cast no shadows. Densities, heights and
+ground and patchy at 15 m, and nothing grows where snow shows. They never collide, and
+they stop drawing at 50 m (grass), 35 m (flowers) and 100 m (sagebrush). None cast
+dynamic shadows (contact shadows only), and their wind stops past 15 m; in an A/B at
+sagebrush_flats each of these saved about 0.3 ms of GPU time (see "Frame rate"). Densities, heights and
 distances are `GRASS_KINDS` at the top of `build_ground.py`. Kinds without meshes in this
 checkout grow nothing.
 
@@ -385,7 +409,10 @@ clusters of sparse flowers or shrubs straddle a shore; that is not a plant in th
 **Rebuild.** `Tools/build_ground.sh` (the Tetons, about 4 min) or
 `GROUND_MAP=/Game/Test/WaterPluginTest Tools/build_ground.sh` (the 1/8 test map, about
 1 min; it has the same world size, so ground and grass look the same). `build_tetons.sh` /
-`.ps1` run it as part of the full build.
+`.ps1` run it as part of the full build. On the test map, `NATURE_MAP=/Game/Test/WaterPluginTest
+Tools/build_nature.sh` grows its forest: the builds save a map under `/Game/Test/` (with its
+external actors and HLOD layers) only when that map is the one being built, and never a
+Fab pack folder.
 
 ## Mac notes
 

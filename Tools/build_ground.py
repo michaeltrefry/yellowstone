@@ -59,7 +59,16 @@ TILE_M = {"grass": 2.5, "dirt": 2.5, "rock": 4.0, "snow": 4.0}
 FAR_TILE_SCALE = 6.0
 NEAR_END_M = 60.0
 NEAR_FADE_M = 20.0
-TRIPLANAR_TILE_M = 7.0
+TRIPLANAR_TILE_M = 4.0
+# Rock at cliff scale: the rock texture again at MACRO_TILE_M (shading and normal, by
+# MACRO_AMOUNT), horizontal strata STRATA_M apart, and the rock normal map's strength.
+MACRO_TILE_M = 40.0
+# The texture coordinates repeat every UV_WRAP_M: a whole number of every tile above
+# (2.5, 4, 15, 24 and 40 m). Change it with the tile sizes.
+UV_WRAP_M = 120.0
+MACRO_AMOUNT = 1.0
+STRATA_M = 3.5
+ROCK_NORMAL = 1.6
 # The Granite Formations sets are a bright desert steppe. ColourMatch (0..1) moves each
 # grass, dirt and rock texture's average colour to the old plain colour of that ground
 # (sage, soil, granite), keeping the texture's detail: texture * old colour / its mean.
@@ -67,11 +76,14 @@ COLOUR_MATCH = 1.0
 
 # Landscape grass. density: instances per 100 m2 where the kind's cover map is 1, shared
 # by its meshes; height_m: plant height range (each mesh is scaled to it from its bounds;
-# None keeps the mesh's own size, +-20%); cull_m: (start fading, gone).
+# None keeps the mesh's own size, +-20%); cull_m: (start fading, gone); wind_m: past this the
+# wind (world position offset) stops, which also spares the velocity pass. Shadows: none
+# (contact shadows only); in an A/B at sagebrush_flats the sagebrush shadows and the
+# grass's wind-driven velocity cost about 0.3 ms each.
 GRASS_KINDS = {
-    "grass": dict(density=300.0, height_m=(0.35, 0.70), cull_m=(35.0, 50.0), shadow=False, align=True),
-    "wildflowers": dict(density=30.0, height_m=None, cull_m=(25.0, 35.0), shadow=False, align=True),
-    "sagebrush": dict(density=14.0, height_m=(0.45, 0.90), cull_m=(70.0, 100.0), shadow=True, align=False),
+    "grass": dict(density=300.0, height_m=(0.35, 0.70), cull_m=(35.0, 50.0), wind_m=15.0, align=True),
+    "wildflowers": dict(density=30.0, height_m=None, cull_m=(25.0, 35.0), wind_m=15.0, align=True),
+    "sagebrush": dict(density=14.0, height_m=(0.45, 0.90), cull_m=(70.0, 100.0), wind_m=15.0, align=False),
 }
 MAX_DENSITY = 1000.0  # Unreal's limit, instances per 10 m x 10 m
 
@@ -222,7 +234,8 @@ def build_grass_types(table):
             v.set_editor_property("align_to_surface", cfg["align"])
             v.set_editor_property("use_grid", True)
             v.set_editor_property("placement_jitter", 1.0)
-            v.set_editor_property("cast_dynamic_shadow", cfg["shadow"])
+            v.set_editor_property("cast_dynamic_shadow", False)
+            v.set_editor_property("instance_world_position_offset_disable_distance", int(cfg["wind_m"] * 100))
             v.set_editor_property("cast_contact_shadow", True)
             v.set_editor_property("receives_decals", False)
             varieties.append(v)
@@ -319,18 +332,47 @@ struct G
         w = w * w * w;
         w /= dot(w, 1.0);
     }
+    // 0 within 3.5% of a texture's edge, else 1. The Granite textures are made tileable by
+    // mirroring and blurring a band about 40 texels wide at their edges, which tiles into
+    // blurred stripes, so a tap there gives way to the other two.
+    float inside(float2 uv)
+    {
+        float2 d = 0.5 - abs(frac(uv) - 0.5);
+        return smoothstep(0.012, 0.035, min(d.x, d.y));
+    }
+    // The three taps' weights by texture height as well as position, so where two cells
+    // meet the taller detail wins instead of two offset copies averaging into a blur.
+    float3 tapWeights(float3 heights, float3 w, float2 uv, float2 o0, float2 o1, float2 o2)
+    {
+        float3 e = float3(inside(uv + o0), inside(uv + o1), inside(uv + o2));
+        float3 we = w * e;
+        float s = dot(we, 1.0);
+        we = s > 1e-3 ? we / s : w;
+        float3 hh = heights + we * 2.0 - (1.0 - e) * 2.0 * step(1e-3, s);
+        float3 b = max(hh - (max(hh.x, max(hh.y, hh.z)) - 0.2), 0.0);
+        return b / max(dot(b, 1.0), 1e-4);
+    }
 };
 G g;
 
 float dist = length(CamPos - WorldPos) / 100.0;
 float nearMix = saturate((NearEnd - dist) / NearFade);
-float2 dPx = ddx(P.xy);
-float2 dPy = ddy(P.xy);
-float3 dPx3 = ddx(P);
-float3 dPy3 = ddy(P);
+// Texture coordinates from the world position wrapped to WrapM (a whole number of every
+// layer's tiles) in double precision: 9 km from the origin a float position is only good
+// to about a millimetre, a texel of the near textures, and the textures smear in stripes.
+float3 Pt = WSFmodDemote(GetWorldPosition(Parameters), (float3)(WrapM * 100.0)) / 100.0;
+Pt.z = P.z;
+float3 dPx3 = ddx(Pt);
+float3 dPy3 = ddy(Pt);
+dPx3 -= WrapM * round(dPx3 / WrapM);   // across a wrap line
+dPy3 -= WrapM * round(dPy3 / WrapM);
+float2 dPx = dPx3.xy;
+float2 dPy = dPy3.xy;
 float micro = f.fbm(P.xy / 1.7, 3);
 // SampleGrad, not Sample: the ray-tracing hit shaders have no implicit derivatives.
 float4 cls = Layers.SampleGrad(LayersSampler, guv, dPx * 100.0 / GroundSize, dPy * 100.0 / GroundSize);
+// Forest share of the cell (cover map alpha): needle-and-duff soil under the trees.
+float forest = Cover.SampleGrad(CoverSampler, guv, dPx * 100.0 / GroundSize, dPy * 100.0 / GroundSize).a;
 
 // Layer weights: x grass, y dirt, z rock, w snow.
 float snowH = saturate((elev - snowLine) / 140.0);
@@ -380,7 +422,9 @@ float anyTex = max(max(has.x, has.y), max(has.z, has.w));
 float3 bc[4];
 float3 nw[4];
 float4 orm[4];
-float3 fallback[4] = { groundCol, soilCol * (0.85 + 0.3 * micro), rockCol, snowCol };
+float3 duffCol = float3(0.062, 0.043, 0.029);  // needles and duff: darker, browner than open soil
+float3 fallback[4] = { groundCol * lerp(1.0, 0.7, forest), lerp(soilCol, duffCol, forest) * (0.85 + 0.3 * micro),
+                       rockCol, snowCol };
 float tiles[4] = { TileGrass, TileDirt, TileRock, TileSnow };
 float match[4] = { ColourMatch, ColourMatch, ColourMatch, 0.0 };
 float4 h = 0.5;
@@ -409,7 +453,7 @@ for (int i = 0; i < 4; i++)
         {
             float wa = a == 0 ? tw.x : (a == 1 ? tw.y : tw.z);
             if (wa < 0.02) continue;
-            float2 uv = a == 0 ? P.yz : (a == 1 ? P.xz : P.xy);
+            float2 uv = a == 0 ? Pt.yz : (a == 1 ? Pt.xz : Pt.xy);
             float2 dx = a == 0 ? dPx3.yz : (a == 1 ? dPx3.xz : dPx3.xy);
             float2 dy = a == 0 ? dPy3.yz : (a == 1 ? dPy3.xz : dPy3.xy);
             uv /= t; dx /= t; dy /= t;
@@ -430,32 +474,40 @@ for (int i = 0; i < 4; i++)
         float4 nBC = 0, nN = 0, nO = 0, fBC = 0, fN = 0, fO = 0;
         if (nearMix > 0.0)
         {
-            float2 uv = P.xy / tile;
+            float2 uv = Pt.xy / tile;
             float2 dx = dPx / tile, dy = dPy / tile;
             float2 o0, o1, o2; float3 bw;
-            g.tri(uv, o0, o1, o2, bw);
+            g.tri(P.xy / tile, o0, o1, o2, bw);   // cells from the absolute position
             if (i == 0) {
-                nBC = GrassBC.SampleGrad(GrassBCSampler, uv + o0, dx, dy) * bw.x + GrassBC.SampleGrad(GrassBCSampler, uv + o1, dx, dy) * bw.y + GrassBC.SampleGrad(GrassBCSampler, uv + o2, dx, dy) * bw.z;
-                nN = GrassNRM.SampleGrad(GrassNRMSampler, uv + o0, dx, dy) * bw.x + GrassNRM.SampleGrad(GrassNRMSampler, uv + o1, dx, dy) * bw.y + GrassNRM.SampleGrad(GrassNRMSampler, uv + o2, dx, dy) * bw.z;
-                nO = GrassORM.SampleGrad(GrassORMSampler, uv + o0, dx, dy) * bw.x + GrassORM.SampleGrad(GrassORMSampler, uv + o1, dx, dy) * bw.y + GrassORM.SampleGrad(GrassORMSampler, uv + o2, dx, dy) * bw.z;
+                float4 a0 = GrassORM.SampleGrad(GrassORMSampler, uv + o0, dx, dy), a1 = GrassORM.SampleGrad(GrassORMSampler, uv + o1, dx, dy), a2 = GrassORM.SampleGrad(GrassORMSampler, uv + o2, dx, dy);
+                float3 tw3 = g.tapWeights(float3(a0.a, a1.a, a2.a), bw, uv, o0, o1, o2);
+                nO = a0 * tw3.x + a1 * tw3.y + a2 * tw3.z;
+                nBC = GrassBC.SampleGrad(GrassBCSampler, uv + o0, dx, dy) * tw3.x + GrassBC.SampleGrad(GrassBCSampler, uv + o1, dx, dy) * tw3.y + GrassBC.SampleGrad(GrassBCSampler, uv + o2, dx, dy) * tw3.z;
+                nN = GrassNRM.SampleGrad(GrassNRMSampler, uv + o0, dx, dy) * tw3.x + GrassNRM.SampleGrad(GrassNRMSampler, uv + o1, dx, dy) * tw3.y + GrassNRM.SampleGrad(GrassNRMSampler, uv + o2, dx, dy) * tw3.z;
             } else if (i == 1) {
-                nBC = DirtBC.SampleGrad(DirtBCSampler, uv + o0, dx, dy) * bw.x + DirtBC.SampleGrad(DirtBCSampler, uv + o1, dx, dy) * bw.y + DirtBC.SampleGrad(DirtBCSampler, uv + o2, dx, dy) * bw.z;
-                nN = DirtNRM.SampleGrad(DirtNRMSampler, uv + o0, dx, dy) * bw.x + DirtNRM.SampleGrad(DirtNRMSampler, uv + o1, dx, dy) * bw.y + DirtNRM.SampleGrad(DirtNRMSampler, uv + o2, dx, dy) * bw.z;
-                nO = DirtORM.SampleGrad(DirtORMSampler, uv + o0, dx, dy) * bw.x + DirtORM.SampleGrad(DirtORMSampler, uv + o1, dx, dy) * bw.y + DirtORM.SampleGrad(DirtORMSampler, uv + o2, dx, dy) * bw.z;
+                float4 a0 = DirtORM.SampleGrad(DirtORMSampler, uv + o0, dx, dy), a1 = DirtORM.SampleGrad(DirtORMSampler, uv + o1, dx, dy), a2 = DirtORM.SampleGrad(DirtORMSampler, uv + o2, dx, dy);
+                float3 tw3 = g.tapWeights(float3(a0.a, a1.a, a2.a), bw, uv, o0, o1, o2);
+                nO = a0 * tw3.x + a1 * tw3.y + a2 * tw3.z;
+                nBC = DirtBC.SampleGrad(DirtBCSampler, uv + o0, dx, dy) * tw3.x + DirtBC.SampleGrad(DirtBCSampler, uv + o1, dx, dy) * tw3.y + DirtBC.SampleGrad(DirtBCSampler, uv + o2, dx, dy) * tw3.z;
+                nN = DirtNRM.SampleGrad(DirtNRMSampler, uv + o0, dx, dy) * tw3.x + DirtNRM.SampleGrad(DirtNRMSampler, uv + o1, dx, dy) * tw3.y + DirtNRM.SampleGrad(DirtNRMSampler, uv + o2, dx, dy) * tw3.z;
             } else if (i == 2) {
-                nBC = RockBC.SampleGrad(RockBCSampler, uv + o0, dx, dy) * bw.x + RockBC.SampleGrad(RockBCSampler, uv + o1, dx, dy) * bw.y + RockBC.SampleGrad(RockBCSampler, uv + o2, dx, dy) * bw.z;
-                nN = RockNRM.SampleGrad(RockNRMSampler, uv + o0, dx, dy) * bw.x + RockNRM.SampleGrad(RockNRMSampler, uv + o1, dx, dy) * bw.y + RockNRM.SampleGrad(RockNRMSampler, uv + o2, dx, dy) * bw.z;
-                nO = RockORM.SampleGrad(RockORMSampler, uv + o0, dx, dy) * bw.x + RockORM.SampleGrad(RockORMSampler, uv + o1, dx, dy) * bw.y + RockORM.SampleGrad(RockORMSampler, uv + o2, dx, dy) * bw.z;
+                float4 a0 = RockORM.SampleGrad(RockORMSampler, uv + o0, dx, dy), a1 = RockORM.SampleGrad(RockORMSampler, uv + o1, dx, dy), a2 = RockORM.SampleGrad(RockORMSampler, uv + o2, dx, dy);
+                float3 tw3 = g.tapWeights(float3(a0.a, a1.a, a2.a), bw, uv, o0, o1, o2);
+                nO = a0 * tw3.x + a1 * tw3.y + a2 * tw3.z;
+                nBC = RockBC.SampleGrad(RockBCSampler, uv + o0, dx, dy) * tw3.x + RockBC.SampleGrad(RockBCSampler, uv + o1, dx, dy) * tw3.y + RockBC.SampleGrad(RockBCSampler, uv + o2, dx, dy) * tw3.z;
+                nN = RockNRM.SampleGrad(RockNRMSampler, uv + o0, dx, dy) * tw3.x + RockNRM.SampleGrad(RockNRMSampler, uv + o1, dx, dy) * tw3.y + RockNRM.SampleGrad(RockNRMSampler, uv + o2, dx, dy) * tw3.z;
             } else {
-                nBC = SnowBC.SampleGrad(SnowBCSampler, uv + o0, dx, dy) * bw.x + SnowBC.SampleGrad(SnowBCSampler, uv + o1, dx, dy) * bw.y + SnowBC.SampleGrad(SnowBCSampler, uv + o2, dx, dy) * bw.z;
-                nN = SnowNRM.SampleGrad(SnowNRMSampler, uv + o0, dx, dy) * bw.x + SnowNRM.SampleGrad(SnowNRMSampler, uv + o1, dx, dy) * bw.y + SnowNRM.SampleGrad(SnowNRMSampler, uv + o2, dx, dy) * bw.z;
-                nO = SnowORM.SampleGrad(SnowORMSampler, uv + o0, dx, dy) * bw.x + SnowORM.SampleGrad(SnowORMSampler, uv + o1, dx, dy) * bw.y + SnowORM.SampleGrad(SnowORMSampler, uv + o2, dx, dy) * bw.z;
+                float4 a0 = SnowORM.SampleGrad(SnowORMSampler, uv + o0, dx, dy), a1 = SnowORM.SampleGrad(SnowORMSampler, uv + o1, dx, dy), a2 = SnowORM.SampleGrad(SnowORMSampler, uv + o2, dx, dy);
+                float3 tw3 = g.tapWeights(float3(a0.a, a1.a, a2.a), bw, uv, o0, o1, o2);
+                nO = a0 * tw3.x + a1 * tw3.y + a2 * tw3.z;
+                nBC = SnowBC.SampleGrad(SnowBCSampler, uv + o0, dx, dy) * tw3.x + SnowBC.SampleGrad(SnowBCSampler, uv + o1, dx, dy) * tw3.y + SnowBC.SampleGrad(SnowBCSampler, uv + o2, dx, dy) * tw3.z;
+                nN = SnowNRM.SampleGrad(SnowNRMSampler, uv + o0, dx, dy) * tw3.x + SnowNRM.SampleGrad(SnowNRMSampler, uv + o1, dx, dy) * tw3.y + SnowNRM.SampleGrad(SnowNRMSampler, uv + o2, dx, dy) * tw3.z;
             }
         }
         if (nearMix < 1.0)
         {
             float ft = tile * FarScale;
-            float2 uv = P.xy / ft;
+            float2 uv = Pt.xy / ft;
             float2 dx = dPx / ft, dy = dPy / ft;
             if (i == 0) { fBC = GrassBC.SampleGrad(GrassBCSampler, uv, dx, dy); fN = GrassNRM.SampleGrad(GrassNRMSampler, uv, dx, dy); fO = GrassORM.SampleGrad(GrassORMSampler, uv, dx, dy); }
             else if (i == 1) { fBC = DirtBC.SampleGrad(DirtBCSampler, uv, dx, dy); fN = DirtNRM.SampleGrad(DirtNRMSampler, uv, dx, dy); fO = DirtORM.SampleGrad(DirtORMSampler, uv, dx, dy); }
@@ -475,6 +527,44 @@ for (int i = 0; i < 4; i++)
         {
             sBC = tBC; sO = tO; sN.xyz = topN;
         }
+    }
+    if (i == 2)
+    {
+        // Cliff-scale structure the 4 m texture can't give from 200 m: the rock texture
+        // again at MacroTile (three projections), and strata bent by noise, mostly on steep rock.
+        float3 mb = 0; float3 mn = 0; float mh = 0;
+        [unroll]
+        for (int c = 0; c < 3; c++)
+        {
+            float wc = c == 0 ? tw.x : (c == 1 ? tw.y : tw.z);
+            if (wc < 0.02) continue;
+            float2 uv = (c == 0 ? Pt.yz : (c == 1 ? Pt.xz : Pt.xy)) / MacroTile + 0.37;
+            float2 dx = (c == 0 ? dPx3.yz : (c == 1 ? dPx3.xz : dPx3.xy)) / MacroTile;
+            float2 dy = (c == 0 ? dPy3.yz : (c == 1 ? dPy3.xz : dPy3.xy)) / MacroTile;
+            mb += RockBC.SampleGrad(RockBCSampler, uv, dx, dy).rgb * wc;
+            mh += RockORM.SampleGrad(RockORMSampler, uv, dx, dy).a * wc;
+            float3 n3 = g.unpackN(RockNRM.SampleGrad(RockNRMSampler, uv, dx, dy));
+            n3.y = -n3.y;
+            float3 nn;
+            if (c == 0) { float3 q = float3(n3.xy + Ng.yz, abs(n3.z) * Ng.x); nn = q.zxy; }
+            else if (c == 1) { float3 q = float3(n3.xy + Ng.xz, abs(n3.z) * Ng.y); nn = q.xzy; }
+            else { nn = float3(n3.xy + Ng.xy, abs(n3.z) * Ng.z); }
+            mn += nn * wc;
+        }
+        float lm = dot(mb, 0.333) / max(dot(means[2], 0.333), 0.01);
+        // Strata: bands along height, gently bent by noise.
+        float sz = P.z / StrataM + (f.fbm(P.xy / 120.0, 2) - 0.5) * 4.0;
+        float band = f.vnoise(float2(sz, 0.5)) * 0.65 + f.vnoise(float2(sz * 3.1, 7.5)) * 0.35;
+        float strata = lerp(1.0, lerp(0.6, 1.2, smoothstep(0.2, 0.8, band)), triW);
+        // Light and dark rock in patches of tens of metres, dark cracks from the macro
+        // texture's height, and streaks running down the face (water and lichen stains).
+        float tone = lerp(0.72, 1.18, smoothstep(0.4, 0.62, f.fbm(P.xy / 28.0 + P.z / 28.0, 3)));
+        float cracks = lerp(0.5, 1.08, smoothstep(0.15, 0.6, mh));
+        float2 across = normalize(float2(-Ng.y, Ng.x) + 1e-4);
+        float streak = lerp(1.0, lerp(0.78, 1.06, f.vnoise(float2(dot(P.xy, across) / 1.5, P.z / 30.0))), triW);
+        sBC.rgb *= lerp(1.0, lm * cracks, MacroAmount) * strata * tone * streak;
+        sN.xyz = normalize(Ng + (sN.xyz - Ng) * RockNormal + (normalize(mn) - Ng) * MacroAmount * 2.0);
+        sO.r *= lerp(1.0, saturate(0.55 + 0.45 * lm), MacroAmount);
     }
     bc[i] = lerp(sBC.rgb, sBC.rgb * fallback[i] / max(means[i], 0.01), match[i]);
     nw[i] = sN.xyz;
@@ -510,7 +600,7 @@ float4 cls = Layers.SampleLevel(LayersSampler, guv, 0);
 float4 cov = Cover.SampleLevel(CoverSampler, guv, 0);
 float snow = max(snowH, cls.g);
 float rock = saturate(max(max(steep, alpine * 0.75), cls.r * (0.45 + 0.55 * mid)));
-float bare = (1.0 - snow) * (1.0 - rock);
+float bare = saturate(1.0 - 4.0 * snow) * (1.0 - rock);   // nothing grows where snow shows
 // Patchy, like the real meadows: noise at 15 m.
 float patch = saturate(0.35 + f.fbm(P.xy / 15.0, 3));
 return float3(cov.r * bare * patch, cov.g * bare * patch * patch, cov.b * bare * (1.0 - steep));
@@ -565,6 +655,9 @@ def mask(mat, src, out_name, channels, x, y):
 
 def build_material(ref_elev_m, ground_maps, grass_types):
     """M_TetonTerrain with plain defaults for every Fab texture (see the module docstring)."""
+    for tile in list(TILE_M.values()) + [t * FAR_TILE_SCALE for t in TILE_M.values()] + [TRIPLANAR_TILE_M, MACRO_TILE_M]:
+        if abs(UV_WRAP_M / tile - round(UV_WRAP_M / tile)) > 1e-6:
+            raise ValueError(f"UV_WRAP_M {UV_WRAP_M} m is not a whole number of {tile} m tiles")
     path = f"{TERRAIN_DIR}/{MATERIAL_NAME}"
     if eal.does_asset_exist(path):
         mat = unreal.load_asset(path)
@@ -597,6 +690,11 @@ def build_material(ref_elev_m, ground_maps, grass_types):
         "NearFade": scalar_param(mat, "NearFadeM", NEAR_FADE_M, -1600, 600),
         "FarScale": scalar_param(mat, "FarTileScale", FAR_TILE_SCALE, -1600, 700),
         "TriTile": scalar_param(mat, "TriplanarTileM", TRIPLANAR_TILE_M, -1600, 800),
+        "MacroTile": scalar_param(mat, "RockMacroTileM", MACRO_TILE_M, -1800, 500),
+        "WrapM": scalar_param(mat, "UVWrapM", UV_WRAP_M, -1800, 400),
+        "MacroAmount": scalar_param(mat, "RockMacroAmount", MACRO_AMOUNT, -1800, 600),
+        "StrataM": scalar_param(mat, "RockStrataM", STRATA_M, -1800, 700),
+        "RockNormal": scalar_param(mat, "RockNormalStrength", ROCK_NORMAL, -1800, 800),
         "BlendDepth": scalar_param(mat, "HeightBlendDepth", 0.25, -1600, 900),
         "ColourMatch": scalar_param(mat, "ColourMatch", COLOUR_MATCH, -1800, 900),
     }
@@ -610,7 +708,8 @@ def build_material(ref_elev_m, ground_maps, grass_types):
         y += 400
 
     ground_inputs = ["WorldPos", "N", "CamPos", "RefElev", "GroundOriginX", "GroundOriginY", "GroundSize", "Layers",
-                     "NearEnd", "NearFade", "FarScale", "TriTile", "BlendDepth", "ColourMatch"]
+                     "Cover", "NearEnd", "NearFade", "FarScale", "TriTile", "MacroTile", "WrapM", "MacroAmount", "StrataM",
+                     "RockNormal", "BlendDepth", "ColourMatch"]
     for layer in LAYERS:
         cap = layer.capitalize()
         ground_inputs += [f"Tile{cap}", f"{cap}BC", f"{cap}NRM", f"{cap}ORM"]
@@ -709,15 +808,7 @@ def main():
     if not unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).load_level(map_path):
         raise RuntimeError(f"could not open {map_path}")
     build(meta["ref_elev_m"])
-    if not build_nature.save_own_packages():
-        raise RuntimeError("save failed")
-    # A test map outside our folders (/Game/Test): save its own packages too.
-    utils = unreal.EditorLoadingAndSavingUtils
-    roots = (map_path, "/Game/__ExternalActors__" + map_path[len("/Game"):] + "/",
-             "/Game/__ExternalObjects__" + map_path[len("/Game"):] + "/")
-    rest = [p for p in list(utils.get_dirty_map_packages()) + list(utils.get_dirty_content_packages())
-            if p.get_name().startswith(roots)]
-    if rest and not utils.save_packages(rest, True):
+    if not build_nature.save_own_packages(map_path):
         raise RuntimeError("save failed")
     log(f"saved {map_path}")
 

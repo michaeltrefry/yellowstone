@@ -139,7 +139,7 @@ def main():
     if not unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).load_level(map_path):
         raise RuntimeError(f"could not open {map_path}")
     configure()
-    if not build_nature.save_own_packages():
+    if not build_nature.save_own_packages(map_path):
         raise RuntimeError("save failed")
     log(f"saved {map_path}")
 

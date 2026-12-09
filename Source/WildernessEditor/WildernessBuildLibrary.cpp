@@ -549,7 +549,12 @@ TArray<FVector> UWildernessBuildLibrary::GetInstanceLocations(UPrimitiveComponen
 	{
 		// The instance array is protected; read it through reflection.
 		const FArrayProperty* Prop = FindFProperty<FArrayProperty>(UInstancedSkinnedMeshComponent::StaticClass(), TEXT("InstanceData"));
-		if (Prop)
+		if (!Prop)
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("GetInstanceLocations: no InstanceData on %s; can't read %s"),
+				*UInstancedSkinnedMeshComponent::StaticClass()->GetName(), *Iskm->GetPathName());
+		}
+		else
 		{
 			FScriptArrayHelper Array(Prop, Prop->ContainerPtrToValuePtr<void>(Iskm));
 			const FTransform ToWorld = Iskm->GetComponentTransform();
@@ -561,6 +566,20 @@ TArray<FVector> UWildernessBuildLibrary::GetInstanceLocations(UPrimitiveComponen
 		}
 	}
 	return Locations;
+}
+
+UWildernessNatureCollision* UWildernessBuildLibrary::AddNatureCollision(AActor* Actor, const TArray<FWildernessColliderPair>& Pairs)
+{
+	if (!Actor)
+	{
+		return nullptr;
+	}
+	UWildernessNatureCollision* Component =
+		NewObject<UWildernessNatureCollision>(Actor, TEXT("NatureCollision"), RF_Transactional);
+	Component->Pairs = Pairs;
+	Actor->AddInstanceComponent(Component);
+	Component->RegisterComponent();
+	return Component;
 }
 
 void UWildernessBuildLibrary::QuitEditorNow()

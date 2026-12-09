@@ -17,7 +17,9 @@ editor side turns each record into a mesh instance:
   stop drawing at SAPLING_END_M.
 - Collision (E5): visual meshes never collide. Kinds with "collision": true get a hidden
   cylinder per full-size instance instead: the trunk for trees, about 85% of the rock's
-  bounds for rocks. Saplings and scree get none.
+  bounds for rocks. Saplings and scree get none. Colliders are grouped per visual mesh,
+  and each cell gets a UWildernessNatureCollision that turns a group off at BeginPlay
+  if its mesh did not load (a checkout without the Fab packs: no invisible walls).
 
 Run on its own to rebuild only the nature of a map (keeps terrain, sky and lakes):
     NATURE_MAP=/Game/Maps/Tetons Tools/build_nature.sh
@@ -81,11 +83,17 @@ def log(msg):
 
 
 class MeshInfo:
-    """A loaded mesh with its bounds (cm, at scale 1)."""
+    """A loaded mesh with its bounds (cm, at scale 1). asset is None if it could not be
+    loaded as a mesh (the other fields are then unset)."""
 
-    def __init__(self, path):
+    def __init__(self, path, fix_materials=True):
         self.path = path
         self.asset = unreal.load_asset(path)
+        if not isinstance(self.asset, (unreal.StaticMesh, unreal.SkinnedAsset)):
+            unreal.log_warning(f"Wilderness nature: {path} exists but did not load as a mesh "
+                               f"({type(self.asset).__name__}); left out")
+            self.asset = None
+            return
         if isinstance(self.asset, unreal.StaticMesh):
             box = self.asset.get_bounding_box()
             self.lo = (box.min.x, box.min.y, box.min.z)
@@ -96,7 +104,7 @@ class MeshInfo:
             self.lo = (o.x - e.x, o.y - e.y, o.z - e.z)
             self.hi = (o.x + e.x, o.y + e.y, o.z + e.z)
         self.size = tuple(h - l for l, h in zip(self.lo, self.hi))
-        self.materials = instancing_materials(self.asset)
+        self.materials = instancing_materials(self.asset) if fix_materials else []
         self.centre = tuple((l + h) * 0.5 for l, h in zip(self.lo, self.hi))
         self.height = self.size[2]
 
@@ -185,18 +193,21 @@ def transform(loc, q, scale3):
 class Meshes:
     """The meshes this checkout has for each kind, loaded, with their bounds and any
     material fixes. Load before any instanced component shows them: registering one makes
-    the editor set the missing usage flags in memory, which would hide the problem."""
+    the editor set the missing usage flags in memory, which would hide the problem.
+    fix_materials=False (checks) makes and saves no material copies."""
 
-    def __init__(self):
+    def __init__(self, fix_materials=True):
         unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()
         exists = unreal.EditorAssetLibrary.does_asset_exist
         self.table = nature_assets.load()
         nature_assets.report(self.table, exists, unreal.log)
         found = nature_assets.present(self.table, exists)
         self.collider = MeshInfo(COLLIDER)
+        if self.collider.asset is None:
+            raise RuntimeError(f"engine mesh {COLLIDER} did not load")
         self.kinds = {}  # kind: (full-size meshes, sapling meshes, far meshes)
         for name in KIND_SETTINGS:
-            near = [m for m in (MeshInfo(p) for p in found[name]["near"]) if m.asset is not None]
+            near = [m for m in (MeshInfo(p, fix_materials) for p in found[name]["near"]) if m.asset is not None]
             if not near:
                 log(f"{name}: no meshes in this checkout, left out")
                 continue
@@ -206,7 +217,7 @@ class Meshes:
                 small = [m for m in near if m.height < SAPLING_MAX_M * 100]
             else:
                 full, small = near, near
-            far = [m for m in (MeshInfo(p) for p in found[name]["far"]) if m.asset is not None]
+            far = [m for m in (MeshInfo(p, fix_materials) for p in found[name]["far"]) if m.asset is not None]
             self.kinds[name] = (full, small, far)
             log(f"{name}: {len(full)} full-size, {len(small)} sapling, {len(far)} far meshes")
         self.by_path = {m.path: (k, m) for k, v in self.kinds.items() for group in v for m in group}
@@ -217,8 +228,9 @@ def cell_of(x, y):
 
 
 def gather(placement, meshes, region):
-    """{cell: {("near" | "sapling" | "far" | "mid", mesh path) or ("collider", kind): [transforms]}},
-    the number of instances of each kind, and {(cell, kind): [ground point of each collider]}."""
+    """{cell: {("near" | "sapling" | "far" | "mid" | "collider", mesh path): [transforms]}} (a
+    collider group holds the colliders of that near mesh's instances), the number of
+    instances of each kind, and {(cell, mesh path): [ground point of each collider]}."""
     cells = {}
     counts = {}
     ground_at = {}
@@ -247,9 +259,11 @@ def gather(placement, meshes, region):
                 what = "far" if thin_keep(x, y) else "mid"
                 groups.setdefault((what, f.path), []).append(transform((x, y, z), q, (fs, fs, fs)))
             if role == 0 and meshes.table[name]["collision"]:
-                groups.setdefault(("collider", name), []).append(collider(meshes.collider, settings, mesh, x, y, z, q, s))
+                # One collider component per visual mesh, so it can be paired with that
+                # mesh's component (see UWildernessNatureCollision).
+                groups.setdefault(("collider", mesh.path), []).append(collider(meshes.collider, settings, mesh, x, y, z, q, s))
                 # Snapped to the ground under the tree or rock, not under the collider's centre.
-                ground_at.setdefault((cell_of(x, y), name), []).append(unreal.Vector2D(x, y))
+                ground_at.setdefault((cell_of(x, y), mesh.path), []).append(unreal.Vector2D(x, y))
         counts[name] = placed
     return cells, counts, ground_at
 
@@ -310,6 +324,25 @@ def configure(comp, what, settings, mesh_info, has_far):
         comp.set_editor_property("instance_end_cull_distance", int(end_m * 100))
 
 
+# Package roots the builds write (the map, its external actors and objects, the terrain
+# material, the lakes). FabUsageFixes copies are saved where they are made.
+OWN_ROOTS = ("/Game/Maps/", "/Game/__ExternalActors__/Maps/", "/Game/__ExternalObjects__/Maps/",
+             "/Game/Terrain/", "/Game/Water/")
+
+
+def save_own_packages():
+    """Save the dirty packages under OWN_ROOTS. Loading Fab meshes and materials can dirty
+    them; those are left unsaved (and named in the log), so a build never rewrites a pack."""
+    utils = unreal.EditorLoadingAndSavingUtils
+    dirty = list(utils.get_dirty_map_packages()) + list(utils.get_dirty_content_packages())
+    own = [p for p in dirty if p.get_name().startswith(OWN_ROOTS)]
+    other = sorted(p.get_name() for p in dirty if not p.get_name().startswith(OWN_ROOTS))
+    if other:
+        log(f"not saving {len(other)} dirty package(s) outside our folders: {', '.join(other[:5])}"
+            + (" ..." if len(other) > 5 else ""))
+    return utils.save_packages(own, True) if own else True
+
+
 def delete_existing():
     sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     old = [a for a in sub.get_all_level_actors() if TAG in [str(t) for t in a.tags]]
@@ -336,18 +369,24 @@ def build(landscape, region=None, meshes=None):
         actor = lib.spawn_empty_actor(f"Nature_{row:02d}_{col:02d}", unreal.Vector(*centre))
         actor.set_folder_path(FOLDER)
         actor.tags = [TAG]
+        made = {}
         for (what, key), transforms in sorted(groups.items()):
+            name, info = meshes.by_path[key]
             if what == "collider":
-                name, info = key, meshes.collider
-            else:
-                name, info = meshes.by_path[key]
+                info = meshes.collider
             at = ground_at[((row, col), key)] if what == "collider" else []
             comp = lib.add_mesh_instances(actor, info.asset, transforms, landscape, at)
             if comp is None:
                 raise RuntimeError(f"could not add instances of {key}")
             configure(comp, what, KIND_SETTINGS[name], info, bool(meshes.kinds[name][2]))
             lib.register_instances(comp)
+            made[(what, key)] = comp
             components += 1
+        # Colliders stay off in a checkout whose visual mesh is missing (no invisible walls).
+        pairs = [unreal.WildernessColliderPair(collider=comp, visual=made[("near", key)])
+                 for (what, key), comp in made.items() if what == "collider"]
+        if pairs and lib.add_nature_collision(actor, pairs) is None:
+            raise RuntimeError(f"could not add the collision guard to cell {row}, {col}")
     for name, n in counts.items():
         log(f"{name}: {n} instances")
     log(f"{len(cells)} cells, {components} components")
@@ -373,8 +412,7 @@ def main():
     if os.environ.get("NATURE_REGION"):
         region = tuple(float(v) for v in os.environ["NATURE_REGION"].split(","))
     build(landscapes[0], region, meshes)
-    # Map packages only (the map and its actors): never resave a Fab asset.
-    if not unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, False):
+    if not save_own_packages():
         raise RuntimeError("save failed")
     log(f"saved {map_path}")
 

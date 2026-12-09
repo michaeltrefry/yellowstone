@@ -165,5 +165,43 @@ class Placement(unittest.TestCase):
         self.assertTrue((role == npl.ROLE_SAPLING).any() and (role == npl.ROLE_FULL).any())
 
 
+@unittest.skipUnless((npl.GEN / "teton_terrain.json").exists(), "no SourceData/generated")
+class RealInputs(unittest.TestCase):
+    """Inputs.load on the committed SourceData/generated: heights and classes line up with
+    the terrain's own landmarks and lakes (catches a flipped or shifted grid)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import json
+        cls.inputs = npl.Inputs.load()
+        cls.meta = json.loads((npl.GEN / "teton_terrain.json").read_text(encoding="utf-8"))
+
+    def test_landmark_heights(self):
+        for name, lm in self.meta["landmarks"].items():
+            r, c = self.inputs.cell_index(lm["x_cm"], lm["y_cm"])
+            with self.subTest(name):
+                # A class cell is 10 m across; a summit reads a few metres off.
+                self.assertLess(abs(self.inputs.elev_m[r, c] - lm["elevation_m"]), 10.0)
+
+    def test_lakes_read_water(self):
+        water = self.inputs.class_ids["water"]
+        for lake in self.meta["lakes"]:
+            poly = np.asarray(lake["outline_cm"], dtype=np.float64)
+            # The inside point nearest the outline's mean (a lake can be crescent-shaped).
+            lo, hi = poly.min(axis=0), poly.max(axis=0)
+            gx, gy = np.meshgrid(np.linspace(lo[0], hi[0], 41), np.linspace(lo[1], hi[1], 41))
+            x, y = gx.ravel(), gy.ravel()
+            inside = npl.point_in_polygon(x, y, poly)
+            # Keep points at least one class cell from the outline (the map's shore is ragged).
+            edge = self.inputs.cell_cm
+            for dx, dy in ((edge, 0), (-edge, 0), (0, edge), (0, -edge)):
+                inside &= npl.point_in_polygon(x + dx, y + dy, poly)
+            with self.subTest(lake["name"]):
+                self.assertTrue(inside.any(), "no point a cell inside the outline")
+                mean = poly.mean(axis=0)
+                k = np.argmin(np.where(inside, np.hypot(x - mean[0], y - mean[1]), np.inf))
+                self.assertEqual(int(self.inputs.class_at(x[k], y[k])), water)
+
+
 if __name__ == "__main__":
     unittest.main()

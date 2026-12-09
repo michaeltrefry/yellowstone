@@ -41,6 +41,7 @@ says how many records each kind and role has):
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import sys
@@ -225,13 +226,15 @@ def rotate(q, v):
 # --- sampling -------------------------------------------------------------------------
 
 def jittered_grid(spacing_m, rng, inputs: Inputs):
-    """One random point in every spacing x spacing square of the map (world cm)."""
+    """One random point in every spacing x spacing square of the map (world cm). The squares
+    cover the whole map; points of the last row and column that fall past its edge are dropped."""
     step = spacing_m * 100.0
-    n = int(inputs.size_cm // step)
+    n = int(np.ceil(inputs.size_cm / step))
     gx, gy = np.meshgrid(np.arange(n, dtype=np.float64), np.arange(n, dtype=np.float64))
     x = inputs.origin_cm[0] + (gx.ravel() + rng.random(n * n)) * step
     y = inputs.origin_cm[1] + (gy.ravel() + rng.random(n * n)) * step
-    return x, y
+    inside = (x < inputs.origin_cm[0] + inputs.size_cm) & (y < inputs.origin_cm[1] + inputs.size_cm)
+    return x[inside], y[inside]
 
 
 def value_noise(x, y, wavelength_m, rng, inputs: Inputs):
@@ -262,7 +265,8 @@ def candidates(rule, rng, inputs: Inputs):
 
 
 def cliff_zone(inputs: Inputs, cliff_deg=45.0, reach_m=40.0):
-    """Cells within reach_m of a cliff cell (steeper than cliff_deg), the cliffs excluded."""
+    """Cells within reach_m of a cliff cell (steeper than cliff_deg), the cliff cells included
+    (the callers' own slope limits keep scree off the cliffs themselves)."""
     cliffs = Image.fromarray(((inputs.slope_deg > cliff_deg) * 255).astype(np.uint8))
     grow = int(round(reach_m / (inputs.cell_cm / 100.0)))
     near = np.asarray(cliffs.filter(ImageFilter.MaxFilter(2 * grow + 1))) > 0
@@ -410,9 +414,17 @@ def check_lakes(out_dir: Path = OUT_DIR, gen: Path = GEN):
 
 
 def main():
-    if sys.argv[1:] == ["--check-lakes"]:
+    parser = argparse.ArgumentParser(description="Place the forests and rocks (WILD-6): write "
+                                     "Saved/Nature/placement.bin, or check a built map's instances.")
+    parser.add_argument("density", nargs="?", type=float, default=1.0,
+                        help="multiply every kind's density by this (default 1)")
+    parser.add_argument("--check-lakes", action="store_true",
+                        help="count the instances in Saved/Nature/check_instances.bin (written by "
+                             "Tools/check_nature.sh) inside lake outlines; exit 1 if any")
+    args = parser.parse_args()
+    if args.check_lakes:
         sys.exit(1 if check_lakes() else 0)
-    density = float(sys.argv[1]) if len(sys.argv) > 1 else 1.0
+    density = args.density
     inputs = Inputs.load()
     placement = place(inputs, density=density)
     meta = write(placement)

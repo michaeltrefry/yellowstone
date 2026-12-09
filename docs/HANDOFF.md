@@ -207,7 +207,7 @@ class map imported as a texture, and would regenerate on load or need its own ba
 
 | Kind | Where | Count | Density |
 |---|---|---|---|
-| lodgepole_pine | lodgepole cells; thinner above 40° | 729,000 + 72,000 saplings | 170 trees/ha |
+| lodgepole_pine | lodgepole cells; thinning from 25° to none above 40° | 729,000 + 72,000 saplings | 170 trees/ha |
 | engelmann_spruce | spruce-fir cells; more on north slopes, thinning above 2950 m to a few near 3250 m | 473,000 + 59,000 saplings | 98 trees/ha |
 | aspen | aspen cells, in groves | 22,400 | 103 trees/ha |
 | aspen_young | around and under the groves | 35,100 | 160/ha |
@@ -220,8 +220,14 @@ inside a lake outline (exact point-in-polygon test); trees also keep 4 m from th
 
 **Collision (E5).** The visual meshes never collide. Each full-size tree, boulder and
 cliff rock gets a hidden cylinder (`/Engine/BasicShapes/Cylinder`, `BlockAll`) in a
-separate component: the trunk for trees (18–28 cm radius at scale 1, 4 m tall), 85% of
-the rock's bounds for rocks. Saplings and scree get none.
+separate component per visual mesh: the trunk for trees (15–28 cm radius at scale 1:
+aspen 15, lodgepole 18, spruce 28; 4 m tall), 85% of the rock's bounds for rocks.
+Saplings and scree get none. The cylinder is an engine mesh, so it would load even where
+the visual Fab mesh is missing (a clone without the packs) and block as an invisible wall.
+Each cell therefore carries a `UWildernessNatureCollision` component
+(`Source/Wilderness/WildernessNatureCollision.h`) that pairs every collider component with
+its visual mesh's component and, at BeginPlay (so also for cells streamed in later), turns
+off the colliders whose mesh did not load.
 
 **Near and far.** Full-size pines (and the spruce that use them) switch to the pack's
 billboard meshes beyond `NEAR_END_M` (55 m); saplings of tree kinds stop drawing at
@@ -229,9 +235,10 @@ billboard meshes beyond `NEAR_END_M` (55 m); saplings of tree kinds stop drawing
 `cull_m`. Past `FAR_THIN_M` (800 m) only `FAR_THIN_KEEP` (20%) of the billboards still draw,
 picked by a hash of position so the same trees stay. Every component with an end distance
 also gets a component cull distance of that plus ¾ of a cell. Settings are at the top of
-`build_nature.py`. Everything is drawn as Nanite hierarchical instanced meshes: plain
-instanced meshes, and non-Nanite ones, ignored the per-instance cull distances (see
-*Traps*). `Config/DefaultEngine.ini` sets `r.Nanite.MaxPixelsPerEdge=4` (default 1): the
+`build_nature.py`. Every visual is a hierarchical instanced mesh: a plain instanced
+mesh drawn without Nanite ignores the per-instance cull distances (see *Traps*). The trees
+and billboards are Nanite meshes; the Granite Formations rocks are not (the pack has Nanite
+off), which works because their components are hierarchical. `Config/DefaultEngine.ini` sets `r.Nanite.MaxPixelsPerEdge=4` (default 1): the
 dense pine foliage within 70 m (the near range when measured) cost about 13 ms per frame at the default and about 3 ms
 at 4; needles read slightly lighter.
 
@@ -246,10 +253,18 @@ at 4; needles read slightly lighter.
 - `Tools/check_nature.sh`: read-only check of the saved map. It logs the instance count of
   each kind, runs the collision test (the player's capsule swept through 40 samples of
   each kind; full-size trees, boulders and cliff rock must block, saplings and scree must
-  not) and counts the instances inside lake outlines (must be 0). Exits non-zero if
-  either check fails.
+  not; where a visual mesh is missing, its turned-off colliders must not block) and counts
+  the instances inside lake outlines (must be 0). Exits non-zero if either check fails, or
+  if a kind whose meshes the checkout has has no instances (so a map built with
+  `NATURE_KINDS` or `NATURE_REGION` that leaves a kind out fails it).
 - Unit tests: `python3 Tools/test_nature_placement.py` (synthetic map: lakes, shore margin,
-  stand bounds and density, rock tilt, upright trees, saplings, determinism).
+  stand bounds and density, rock tilt, upright trees, saplings, determinism; and, on the
+  committed `SourceData/generated`, landmark heights within 10 m and lakes reading water).
+- **Committing a rebuilt map.** During a feature, rebuilt map binaries (`Content/Maps`,
+  `Content/__ExternalActors__`, `Content/__ExternalObjects__`, the terrain material and
+  lake assets) stay uncommitted: commit only code, tools, config and docs. The map is
+  rebuilt and committed once, in the feature's final commit (for the ground-cover feature,
+  WILD-8), so the LFS data is written once.
 
 ## Mac notes
 
@@ -265,7 +280,10 @@ at 4; needles read slightly lighter.
   exits with code 0 without the engine shutdown. Use it, not
   `quit_editor()`, in new editor scripts.
 - **LFS in a worktree:** run `git lfs checkout` there to materialise the maps.
-- **Python venv** (only for `prepare_terrain.py` and `make_test_heightmap.py`):
+- **Python venv** (for `prepare_terrain.py`, `prepare_vegetation.py` and
+  `make_test_heightmap.py`; and numpy and Pillow for `nature_placement.py`, which
+  `build_tetons.sh` and `build_nature.sh` run first, and for `check_nature.sh`'s lake
+  count; the scripts use the venv when it exists, else `python3`):
   `uv venv Tools/.venv --python 3.12`, then
   `uv pip install --python Tools/.venv/bin/python numpy scipy tifffile imagecodecs pillow scikit-image`.
 
@@ -390,9 +408,12 @@ other busy sessions: the 1-minute load was 7–10 at the start of each run and r
 | alpine_lake | 76.1 | 76.7 | 59.0 |
 | grand_teton_slope | 92.4 | 87.2 | 66.3 |
 
-Reports: `Saved/ViewCheck/20261209_123750.txt` and `20261209_124700.txt`. The 60 fps
-target is **not met** at sagebrush_flats and forest_edge (and only in one run at
-jenny_lake_shore). What the trees cost, measured at forest_edge: hiding the Nanite meshes
+Reports: `Saved/ViewCheck/20261209_123750.txt` and `20261209_124700.txt` (measured before
+the placement grid was extended to the map's east and south edges, which adds a strip of
+instances there). **WILD-6's frame-rate criterion (60 fps at every view, two runs) is
+open:** it is not met at sagebrush_flats and forest_edge, and only in one run at
+jenny_lake_shore. The user decided against thinning the forest further; WILD-6 stays open
+until WILD-7 (streaming and HLODs) brings these views to 60 fps. What the trees cost, measured at forest_edge: hiding the Nanite meshes
 (`showflag.NaniteMeshes 0`) raises it from about 57 to 74 fps; hiding the non-Nanite
 rocks changes nothing; turning off virtual shadow maps, `r.Nanite.MaxPixelsPerEdge=8`,
 `r.ViewDistanceScale=0.3` or `r.SceneCulling=0` change nothing. The scene holds 3.2 million

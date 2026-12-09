@@ -16,6 +16,10 @@ In the editor (read-only, nothing is saved):
   MAX_ENCLOSED per kind). Scree
   and saplings must not stop it: no hit on any visual mesh (they have no collider; a
   neighbour's collider in the way does not count either way).
+- first calls each cell's UWildernessNatureCollision as BeginPlay does in the game; in a
+  checkout without a Fab pack it turns off the colliders of the missing meshes, and SAMPLES
+  sweeps through those colliders must then all pass (no invisible walls).
+- fails if a kind whose meshes this checkout has has no instances in the map.
 """
 
 import array
@@ -88,7 +92,7 @@ def pick(groups, rng, n):
 
 
 def main():
-    meshes = build_nature.Meshes()
+    meshes = build_nature.Meshes(fix_materials=False)  # nothing is created or saved
     world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
     sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     actors = sub.get_all_level_actors()
@@ -105,7 +109,13 @@ def main():
     for k, groups in meshes.kinds.items():
         for path in {m.path for group in groups for m in group}:
             kinds_of.setdefault(path, []).append(k)
-    counts, far_count, colliders = {}, 0, 0
+    # What BeginPlay does in the game: colliders whose visual mesh is missing are turned off.
+    guarded = 0
+    for cell in cells:
+        for guard in cell.get_components_by_class(unreal.WildernessNatureCollision):
+            guarded += guard.disable_orphan_colliders()
+    counts, far_count, colliders, missing = {}, 0, 0, 0
+    orphans = []  # (collider component, instance count): turned off, their mesh is missing
     samples = {}
     out = array.array("f")
     index = []
@@ -117,6 +127,16 @@ def main():
             locs = lib.get_instance_locations(comp)
             if path == build_nature.COLLIDER:
                 colliders += len(locs)
+                if comp.get_collision_enabled() == unreal.CollisionEnabled.NO_COLLISION:
+                    orphans.append((comp, len(locs)))
+                continue
+            if path is None:
+                # Its mesh did not load (a checkout without that Fab pack).
+                missing += len(locs)
+                index.append({"kind": "missing mesh", "count": len(locs)})
+                for v in locs:
+                    out.append(v.x)
+                    out.append(v.y)
                 continue
             if path in far_paths:
                 far_count += len(locs)
@@ -135,6 +155,15 @@ def main():
     for kind in sorted(counts):
         log(f"{kind}: {counts[kind]} instances")
     log(f"total {sum(counts.values())} instances, {far_count} far, {colliders} colliders, {len(cells)} cells")
+    if missing or guarded:
+        log(f"{missing} instances whose mesh is missing; {guarded} collider component(s) turned off "
+            f"({sum(n for _, n in orphans)} colliders)")
+    # A kind whose meshes this checkout has must have instances: zero means the map was
+    # built without it, or its instances could not be read (and the lake count would pass
+    # on nothing).
+    empty = [k for k in meshes.kinds if not any(k in key.split("+") for key in counts)]
+    if empty:
+        raise RuntimeError(f"no instances of {', '.join(empty)}, although this checkout has their meshes")
 
     dump = os.path.join(build_nature.PLACEMENT, "check_instances")
     with open(dump + ".bin", "wb") as fh:
@@ -199,6 +228,24 @@ def main():
         failures += 0 if ok else 1
         note = f" ({enclosed} only by a neighbour's collider)" if enclosed else ""
         log(f"collision {kind} ({role}): {blocked} of {len(picked)} sweeps blocked{note}, expected {expect} "
+            f"{'OK' if ok else 'FAIL'}")
+    # Colliders turned off because their mesh is missing must not block: sweep through them.
+    if orphans:
+        blocked = 0
+        picked = pick(orphans, rng, SAMPLES)
+        for comp, i in picked:
+            t = comp.get_instance_transform(i, True)
+            centre = t.transform_location(unreal.Vector(*meshes.collider.centre))
+            half = 0.5 * max(meshes.collider.size[0] * t.scale3d.x, meshes.collider.size[1] * t.scale3d.y)
+            yaw = rng.uniform(0, 2 * math.pi)
+            d = unreal.Vector(math.cos(yaw), math.sin(yaw), 0.0) * (RADIUS + half + 100.0)
+            hit = sweep(world, centre + d, centre - d, ignore)
+            if hit is not None:
+                blocked += 1
+                log(f"  missing mesh at {centre}: sweep hit {hit[10].get_name()} at {hit[5]}")
+        ok = blocked == 0
+        failures += 0 if ok else 1
+        log(f"collision where the mesh is missing: {blocked} of {len(picked)} sweeps blocked, expected 0 "
             f"{'OK' if ok else 'FAIL'}")
     log("collision test " + ("passed" if failures == 0 else f"FAILED for {failures} group(s)"))
 

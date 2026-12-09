@@ -232,7 +232,9 @@ def main():
     place_player_start(meta)
     build_nature.build(landscape, meshes=nature_meshes)
 
-    if not unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True):
+    # Our folders only: the nature meshes and materials are loaded from Fab packs, which
+    # must never be resaved.
+    if not build_nature.save_own_packages():
         raise RuntimeError("save failed")
     # Saving merges edit layers again; check that what was saved is still the real terrain.
     verify_heights(landscape, meta)

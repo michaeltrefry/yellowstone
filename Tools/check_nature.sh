@@ -3,8 +3,9 @@
 # collision test, and the count of instances inside lake outlines (must be 0).
 #   Tools/check_nature.sh                 the Tetons map
 #   NATURE_MAP=/Game/Test/WaterPluginTest Tools/check_nature.sh
-# Read-only: runs Tools/check_nature.py in an editor without rendering (nothing is saved),
-# then the lake count in python3 (numpy). Exits non-zero if either check fails.
+# Read-only: runs Tools/check_nature.py in an editor without rendering (it saves nothing and
+# makes no material copies), then the lake count in python3 (numpy). Exits non-zero if a
+# kind whose meshes this checkout has has no instances, or if either check fails.
 set -e -o pipefail
 root=${0:A:h:h}
 engine=${UE_ROOT:-"/Users/Shared/Epic Games/UE_5.8"}

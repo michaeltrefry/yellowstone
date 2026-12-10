@@ -51,6 +51,7 @@ class FakeISM:
 
     def __init__(self):
         self.props = {}
+        self.materials = {}
 
     def set_editor_property(self, name, value):
         self.props[name] = value
@@ -62,32 +63,55 @@ class FakeISM:
         pass
 
     def set_material(self, slot, mat):
-        pass
+        self.materials[slot] = mat
 
     def set_cull_distance(self, cm):
         self.props["cull_distance"] = cm
 
 
+TOP_SLOT = 2
+HIDDEN = object()
+
+
 class DrawDistances(unittest.TestCase):
-    """Billboards start drawing where the near trees stop (WILD-21). The near limit of an
-    instanced mesh is its min draw distance; its start cull distance is where instances
-    begin to fade out, so it must not carry the near limit."""
+    """Billboards start drawing where the near trees stop (WILD-21), without their top card
+    out to TOP_CARD_M. The near limit of an instanced mesh is its min draw distance; its
+    start cull distance is where instances begin to fade out, so it must not carry the
+    near limit."""
 
-    def configure(self, what, kind="lodgepole_pine", has_far=True):
-        return self.component(what, kind, has_far).props
+    def configure(self, what, kind="lodgepole_pine", has_far=True, top_slot=TOP_SLOT):
+        return self.component(what, kind, has_far, top_slot).props
 
-    def component(self, what, kind="lodgepole_pine", has_far=True):
+    def component(self, what, kind="lodgepole_pine", has_far=True, top_slot=TOP_SLOT):
         comp = FakeISM()
-        info = mock.Mock(materials=[])
-        with mock.patch.object(bn.unreal, "InstancedStaticMeshComponent", FakeISM):
+        info = mock.Mock(materials=[], top_slot=top_slot if what in ("band", "far", "mid") else None)
+        with mock.patch.object(bn.unreal, "InstancedStaticMeshComponent", FakeISM), \
+                mock.patch.object(bn, "hidden_material", return_value=HIDDEN):
             bn.configure(comp, what, bn.KIND_SETTINGS[kind], info, has_far)
         return comp
 
-    def test_billboards_draw_only_past_the_near_trees(self):
-        props = self.configure("far")
-        self.assertEqual(props["instance_min_draw_distance"], int(bn.NEAR_END_M * 100))
-        self.assertEqual(props["instance_end_cull_distance"], int(bn.FAR_END_M * 100))
-        self.assertNotIn("instance_start_cull_distance", props)
+    def test_distances_follow_each_other(self):
+        self.assertLessEqual(bn.BILLBOARD_START_M, bn.NEAR_END_M)
+        self.assertLess(bn.NEAR_END_M, bn.TOP_CARD_M)
+        self.assertLess(bn.TOP_CARD_M, bn.FAR_END_M)
+
+    def test_band_billboards_draw_from_the_switch_without_their_top_card(self):
+        comp = self.component("band")
+        self.assertEqual(comp.props["instance_min_draw_distance"], int(bn.BILLBOARD_START_M * 100))
+        self.assertEqual(comp.props["instance_end_cull_distance"], int(bn.TOP_CARD_M * 100))
+        self.assertIs(comp.materials[TOP_SLOT], HIDDEN)
+        self.assertNotIn("instance_start_cull_distance", comp.props)
+
+    def test_far_billboards_keep_their_top_card_past_the_band(self):
+        comp = self.component("far")
+        self.assertEqual(comp.props["instance_min_draw_distance"], int(bn.TOP_CARD_M * 100))
+        self.assertEqual(comp.props["instance_end_cull_distance"], int(bn.FAR_END_M * 100))
+        self.assertNotIn(TOP_SLOT, comp.materials)
+        self.assertNotIn("instance_start_cull_distance", comp.props)
+
+    def test_billboards_without_a_top_card_start_at_the_billboard_start(self):
+        props = self.configure("far", top_slot=None)
+        self.assertEqual(props["instance_min_draw_distance"], int(bn.BILLBOARD_START_M * 100))
 
     def test_near_trees_draw_from_the_camera_to_the_switch(self):
         props = self.configure("near")
@@ -103,11 +127,12 @@ class DrawDistances(unittest.TestCase):
                 self.assertEqual(props["instance_min_draw_distance"], 0)
                 self.assertEqual(props["instance_end_cull_distance"], int(end_m * 100))
 
-
     def test_hlods_merge_the_billboards(self):
-        """streaming.hlod_use picks the billboards by their near limit: the cells' HLODs are
-        merged from them, so the far forest must not vanish when the limit moves."""
-        cases = (("far", "lodgepole_pine", True, "merge"), ("near", "lodgepole_pine", True, None),
+        """streaming.hlod_use picks the far billboards: the cells' HLODs are merged from them,
+        so the far forest must not vanish when the limits move, and the band billboards
+        (which stop long before the HLODs start) must not be merged twice."""
+        cases = (("far", "lodgepole_pine", True, "merge"), ("band", "lodgepole_pine", True, None),
+                 ("near", "lodgepole_pine", True, None),
                  ("sapling", "lodgepole_pine", True, None), ("near", "aspen", False, "instance"),
                  ("near", "boulders", False, None), ("collider", "lodgepole_pine", True, None))
         for what, kind, has_far, use in cases:

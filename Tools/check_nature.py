@@ -140,7 +140,9 @@ def main():
                     out.append(v.y)
                 continue
             if path in far_paths:
-                far_count += len(locs)
+                # The band components hold the same billboards again, drawn nearer.
+                if comp.get_editor_property("instance_end_cull_distance") != int(build_nature.TOP_CARD_M * 100):
+                    far_count += len(locs)
                 continue
             kind = "+".join(sorted(kinds_of.get(path, ["unknown"])))
             if comp.get_collision_enabled() != unreal.CollisionEnabled.NO_COLLISION:

@@ -38,7 +38,9 @@ its download (8K JPEGs) in `FabLibrary/Windswept Snow-0bf606e0/`. `Tools/ground_
 packs occlusion, roughness and height into one texture like the Granite Formations sets;
 `Tools/build_ground.py` imports the three textures to `/Game/Fab/Megascans/WindsweptSnow/`.
 That folder is git-ignored and rejected by `Tools/check_fab.py` like every Fab folder. A
-machine without the download keeps the plain white snow.
+machine without the download keeps the plain white snow. The script reads only the Mac
+Launcher's folder (`~/Library/Application Support/com.epicgames.eglv2/FabLibrary`), so a
+Windows build (`build_tetons.ps1`) always gets the plain white snow.
 
 Also added but not in the table: Pine Tree Pack (Imposter) (`Content/Pine_Imposter_Pack`)
 and the animal packs (wildlife, WILD-F2).

@@ -37,6 +37,26 @@ def points_in(poly, n, rng):
     return x[keep][:n], y[keep][:n]
 
 
+def points_near_outside(poly, dist_cm, n, rng):
+    """Up to n random points outside the outline, within dist_cm of it."""
+    a, b = poly, np.roll(poly, -1, axis=0)
+    ab = b - a
+    length2 = np.maximum((ab ** 2).sum(axis=1), 1e-9)
+    # Candidates: random points on the outline (by length), moved up to dist_cm in any direction.
+    seg = rng.choice(len(poly), n * 3, p=np.sqrt(length2) / np.sqrt(length2).sum())
+    along = rng.uniform(0.0, 1.0, n * 3)
+    ang = rng.uniform(0.0, 2.0 * np.pi, n * 3)
+    r = dist_cm * np.sqrt(rng.uniform(0.0, 1.0, n * 3))
+    x = a[seg, 0] + along * ab[seg, 0] + r * np.cos(ang)
+    y = a[seg, 1] + along * ab[seg, 1] + r * np.sin(ang)
+    px = x[:, None] - a[None, :, 0]
+    py = y[:, None] - a[None, :, 1]
+    t = np.clip((px * ab[None, :, 0] + py * ab[None, :, 1]) / length2[None], 0.0, 1.0)
+    d = np.hypot(px - t * ab[None, :, 0], py - t * ab[None, :, 1]).min(axis=1)
+    keep = (d <= dist_cm) & ~npl.point_in_polygon(x, y, poly)
+    return x[keep][:n], y[keep][:n]
+
+
 def vertex_values(tex, grid, x, y):
     """The grass weight Unreal interpolates between the four landscape vertices around
     each point, each vertex reading the texture bilinearly."""
@@ -98,13 +118,28 @@ class Synthetic(unittest.TestCase):
         poly = self.grid.lakes[0]
         self.assertEqual(gc.sample_bilinear(self.cover, self.grid, poly[:, 0], poly[:, 1])[:, :3].max(), 0.0)
 
+    def test_lake_margin(self):
+        # The cover the material samples is zero up to 20 m outside the outline.
+        x, y = points_near_outside(self.grid.lakes[0], 2000.0, 3000, np.random.default_rng(2))
+        self.assertGreater(len(x), 2000)
+        self.assertEqual(gc.sample_bilinear(self.cover, self.grid, x, y)[:, :3].max(), 0.0)
+
     def test_cover_returns_past_the_clearing(self):
-        # 60 m east of the lake's east corner (90000, 30000) the meadow cover is back.
-        v = gc.sample_bilinear(self.cover, self.grid, np.array([96000.0]), np.array([30000.0]))[0]
+        # 70 m east of the lake's east corner (90000, 30000) the meadow cover is back.
+        v = gc.sample_bilinear(self.cover, self.grid, np.array([97000.0]), np.array([30000.0]))[0]
         self.assertGreater(v[0], 0.9)
 
 
 class LakeCheck(unittest.TestCase):
+    def test_no_clusters_fails(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "cover_clusters.bin").write_bytes(b"")
+            (Path(d) / "cover_clusters.json").write_text("[]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                gc.check_lakes(Path(d))
+
     def test_boxes_touching(self):
         square = np.array([(0, 0), (10, 0), (10, 10), (0, 10)], float)
         boxes = np.array([
@@ -137,6 +172,15 @@ class RealMap(unittest.TestCase):
             with self.subTest(lake=i):
                 self.assertEqual(gc.sample_bilinear(self.cover, self.grid, x, y)[:, :3].max(), 0.0)
                 self.assertEqual(vertex_values(self.cover, self.grid, x, y)[:, :3].max(), 0.0)
+
+    def test_lake_margins(self):
+        # Zero cover up to 20 m outside every outline, as the material samples it.
+        rng = np.random.default_rng(6)
+        for i, poly in enumerate(self.grid.lakes):
+            x, y = points_near_outside(poly, 2000.0, 3000, rng)
+            with self.subTest(lake=i):
+                self.assertGreater(len(x), 1000)
+                self.assertEqual(gc.sample_bilinear(self.cover, self.grid, x, y)[:, :3].max(), 0.0)
 
     def test_classes_present(self):
         cells = self.grid.cells

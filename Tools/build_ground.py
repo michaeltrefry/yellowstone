@@ -33,7 +33,7 @@ and a fresh clone would show the default checker on the whole terrain (E3). GROU
 implements the same techniques itself.
 """
 
-import math
+import json
 import os
 import sys
 
@@ -49,9 +49,14 @@ MATERIAL_NAME = "M_TetonTerrain"
 INSTANCE_NAME = "MI_TetonTerrain"
 SAVED_GROUND = os.path.join(PROJECT, "Saved", "Ground")
 SNOW_DIR = "/Game/Fab/Megascans/WindsweptSnow"
-# The class maps' grid (ground_cover.py): origin and size of the 2048-texel textures, cm.
-GROUND_ORIGIN_CM = (-1016000.0, -1016000.0)
-GROUND_SIZE_CM = 2048 * 1000.0
+# The class maps' grid, from the vegetation metadata ground_cover.py reads: origin and
+# size of the textures, cm. GROUND_TEXELS is ground_cover.GROUND_TEXELS (that module needs
+# numpy, which the editor's Python lacks).
+GROUND_TEXELS = 2048
+with open(os.path.join(PROJECT, "SourceData", "generated", "teton_vegetation.json"), encoding="utf-8") as _f:
+    _GRID = json.load(_f)["grid"]
+GROUND_ORIGIN_CM = tuple(float(v) for v in _GRID["origin_cm"])
+GROUND_SIZE_CM = GROUND_TEXELS * _GRID["cell_m"] * 100.0
 
 LAYERS = ("grass", "dirt", "rock", "snow")
 # Near tile size (m) of each layer's textures; FAR_TILE_SCALE times that past NEAR_END_M.
@@ -801,7 +806,6 @@ def build(ref_elev_m, assign_to_map=True):
 
 def main():
     """Rebuild the ground of the saved map GROUND_MAP (default the Tetons) and save it."""
-    import json
     sys.path.insert(0, os.path.join(PROJECT, "Tools"))
     import build_nature
     map_path = os.environ.get("GROUND_MAP", "/Game/Maps/Tetons")

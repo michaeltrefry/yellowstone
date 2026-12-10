@@ -336,12 +336,21 @@ TEST_ROOT = "/Game/Test/"
 
 
 def own_roots(map_path=None):
-    """OWN_ROOTS, plus the map's own packages (the map, its HLOD layers, external actors
-    and objects) when the build targets a test map under TEST_ROOT. Never a pack folder."""
+    """Package-name prefixes the builds may save: OWN_ROOTS, plus, when the build targets a
+    test map under TEST_ROOT, that map's own packages (its HLOD layers "<map>_...", external
+    actors and objects). The map package itself is matched exactly (is_own); a prefix of
+    the bare map path would also match a sibling map such as WaterTest2. Never a pack folder."""
     if not map_path or not map_path.startswith(TEST_ROOT):
         return OWN_ROOTS
     rel = map_path[len("/Game"):]
-    return OWN_ROOTS + (map_path, f"/Game/__ExternalActors__{rel}/", f"/Game/__ExternalObjects__{rel}/")
+    return OWN_ROOTS + (f"{map_path}_", f"{map_path}/", f"/Game/__ExternalActors__{rel}/",
+                        f"/Game/__ExternalObjects__{rel}/")
+
+
+def is_own(package_name, map_path=None):
+    """Whether save_own_packages may save this package (see own_roots)."""
+    is_test_map = bool(map_path) and map_path.startswith(TEST_ROOT)
+    return (is_test_map and package_name == map_path) or package_name.startswith(own_roots(map_path))
 
 
 def save_own_packages(map_path=None):
@@ -349,10 +358,9 @@ def save_own_packages(map_path=None):
     can dirty them; those are left unsaved (and named in the log), so a build never
     rewrites a pack."""
     utils = unreal.EditorLoadingAndSavingUtils
-    roots = own_roots(map_path)
     dirty = list(utils.get_dirty_map_packages()) + list(utils.get_dirty_content_packages())
-    own = [p for p in dirty if p.get_name().startswith(roots)]
-    other = sorted(p.get_name() for p in dirty if not p.get_name().startswith(roots))
+    own = [p for p in dirty if is_own(p.get_name(), map_path)]
+    other = sorted(p.get_name() for p in dirty if not is_own(p.get_name(), map_path))
     if other:
         log(f"not saving {len(other)} dirty package(s) outside our folders: {', '.join(other[:5])}"
             + (" ..." if len(other) > 5 else ""))

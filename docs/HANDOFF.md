@@ -397,22 +397,38 @@ distances are `GRASS_KINDS` at the top of `build_ground.py`. Kinds without meshe
 checkout grow nothing.
 
 **Not in the lakes.** The density map is exactly zero on every 10 m cell that a lake
-outline reaches into and two cells around it, so neither the texture filtering nor the
-2.5 m grid Unreal evaluates it on can put a plant inside an outline (the 14 outlines from
-`teton_terrain.json`, not the class map's water cells). `test_ground_cover.py` checks this
-on every lake. A game run with `-AutoPhoto -GroundCoverCheck` checks the grass it grew:
-it sweeps the player's capsule through the plants (expected: nothing blocks) and writes
-the plant clusters to `Saved/Ground/cover_clusters.*`; then
+outline reaches into and four cells around it (`LAKE_CLEAR_CELLS`; the 14 outlines from
+`teton_terrain.json`, not the class map's water cells). The material reads the map
+bilinearly, so what it samples is zero at least 35 m outside every outline (two cells gave
+only about 16 m). That margin also covers the grid Unreal evaluates the grass on: 2.5 m
+between vertices on the Tetons and 20 m on the 1/8 test map, where a vertex up to 28 m
+from a lake point still feeds it. `test_ground_cover.py` checks every lake: nothing
+inside, and nothing within 20 m outside. A game run with `-AutoPhoto -GroundCoverCheck`
+checks the grass it grew: it counts the grass components that would block the player
+(query collision on and Block to the Pawn channel; expected 0), sweeps the player's
+capsule through sampled plant clusters against each grass component alone (expected:
+nothing blocks), fails if it found no grass at all, and writes the plant clusters to
+`Saved/Ground/cover_clusters.*`; then
 
     Tools/.venv/bin/python Tools/ground_cover.py --check-lakes
 
-counts the clusters inside a lake outline (expected 0). Grass components keep no
+counts the clusters inside a lake outline (expected 0; it also fails if the file holds no
+clusters). `-GroundCoverCheckCollide` turns collision on for every grass component before
+the check, to show that the check then fails. Grass components keep no
 per-plant positions, only clusters of up to ~50 plants with their bounds, so a few
 clusters of sparse flowers or shrubs straddle a shore; that is not a plant in the water.
 
 **Rebuild.** `Tools/build_ground.sh` (the Tetons, about 4 min) or
 `GROUND_MAP=/Game/Test/WaterPluginTest Tools/build_ground.sh` (the 1/8 test map, about
-1 min; it has the same world size, so ground and grass look the same). `build_tetons.sh` /
+1 min; it has the same world size, so ground and grass look the same). A game run on the
+test map grows no grass unless it adds `"-ExecCmds=grass.GrassMap.UseRuntimeGeneration 1"`
+(the Tetons grows it without; I have not found why). With it, the ground check runs there:
+`... /Game/Test/WaterPluginTest -game -ViewFrom=300000,450000,11000,-10,162.8 -ViewDrop
+-AutoPhoto -GroundCoverCheck "-ExecCmds=grass.GrassMap.UseRuntimeGeneration 1"` passes
+(19 grass components, about 430,000 plants, 0 inside a lake), and fails with
+`-GroundCoverCheckCollide` added (19 of 19 components blocking). Turning collision on
+after the grass is grown creates no per-plant bodies, so the capsule sweeps still hit
+nothing; the failure comes from the collision-response count. `build_tetons.sh` /
 `.ps1` run it as part of the full build. On the test map, `NATURE_MAP=/Game/Test/WaterPluginTest
 Tools/build_nature.sh` grows its forest: the builds save a map under `/Game/Test/` (with its
 external actors and HLOD layers) only when that map is the one being built, and never a
@@ -564,6 +580,28 @@ clone; all worktrees of a clone share it):
 
 `Tools/view_check.sh` on the Apple M5 Max, rendered off-screen at 1920x1080 with vsync
 off. Average fps over 10 s.
+
+**After the exposure setting reached `[SystemSettings]` (WILD-5 review, 2026-12-09), two
+runs: not met.** Until this fix `r.AutoExposure.IgnoreMaterials=1` sat under the wrong
+ini section and never applied, so the two runs further down ran without it. Run 1 started
+at load 6.1 with the GPU 30% busy from other programs and ran at load 6.1–12.1 (median
+8.9); run 2 started at 7.2 with the GPU 31% busy and ran at 5.0–7.2 (median 6.1).
+
+| View | Run 1 | Run 2 | 1% low (run 1 / run 2) |
+|---|---|---|---|
+| jenny_lake_shore | 68.9 | 59.8 | 52.7 / 45.4 |
+| sagebrush_flats | 61.2 | 57.9 | 51.0 / 44.0 |
+| forest_edge | 57.4 | 62.2 | 40.9 / 47.8 |
+| alpine_lake | 69.4 | 71.7 | 50.1 / 51.9 |
+| grand_teton_slope | 92.7 | 90.2 | 64.0 / 61.7 |
+
+Reports: `Saved/ViewCheck/20261209_193154.txt` and `20261209_195241.txt`. The setting
+itself costs at most 0.3 ms of GPU time a frame (CSV medians, setting on / off):
+sagebrush_flats 12.03 / 12.03 ms, alpine_lake 11.21 / 10.90 ms, forest_edge 13.39 and
+14.68 / 13.23 ms. forest_edge's GPU time with the setting matches the cloud A/B below
+(13.22, 13.40 ms). The fps drop against the runs below follows the machine, not the
+build: the same forest_edge view with the same setting ran at 68.7 fps and, six minutes
+later, at 51.5 fps.
 
 **With textured ground, ground cover and cheaper clouds (WILD-5, 2026-12-09), two runs.**
 Each run started once the 1-minute load had stayed under 8 for 30 s. Run 1 started at load

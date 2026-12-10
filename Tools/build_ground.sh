@@ -2,7 +2,7 @@
 # Rebuild only the ground of a saved map (WILD-5): its textured terrain material and the
 # landscape grass (grass, wildflowers, sagebrush), keeping everything else:
 #   Tools/build_ground.sh                                  the Tetons map
-#   GROUND_MAP=/Game/Test/WaterTest Tools/build_ground.sh  the 1/8-scale test map
+#   GROUND_MAP=/Game/Test/WaterPluginTest Tools/build_ground.sh  the 1/8-scale test map
 # Runs Tools/ground_cover.py (python3 with numpy and Pillow), then Tools/build_ground.py in
 # an unattended editor started on the small Wilderness map. Rendering stays on (the map
 # holds a landscape; see the -nullrhi trap in docs/HANDOFF.md).

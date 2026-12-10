@@ -56,7 +56,11 @@ OUT_DIR = ROOT / "Saved/Ground"
 GROUND_TEXELS = 2048
 EDGE_BLUR_CELLS = 1.5
 LAKE_SUBCELLS = 4  # lake outlines are rasterised at cell / 4 (2.5 m)
-LAKE_CLEAR_CELLS = 2
+# Cells cleared around every lake cell. The material reads the cover bilinearly, so the
+# grass-free margin is narrower than the clearing: with 4 cells it is at least 35 m from
+# every outline (2 cells left only about 16 m). The 1/8 test map interpolates the grass
+# between landscape vertices 20 m apart, so it needs at least 28 m.
+LAKE_CLEAR_CELLS = 4
 
 # Per class: rock, snow, grass (soil grassiness), shore; then grass, wildflowers, sagebrush
 # cover. Classes not listed (nodata) are bare soil with no cover.
@@ -272,7 +276,8 @@ def boxes_vs_polygon(boxes, poly):
 def check_lakes(out_dir: Path = OUT_DIR, gen: Path = GEN):
     """Count the landscape grass clusters (written by a game run with -GroundCoverCheck to
     Saved/Ground/cover_clusters.bin) that lie inside a lake outline, and those whose bounds
-    touch one; returns the number inside. A cluster's bounds hold all of its plants (a few
+    straddle one; returns the number inside (the check fails on those only). Raises
+    ValueError if the file holds no clusters. A cluster's bounds hold all of its plants (a few
     for grass, up to ~50 sparse flowers), so a cluster inside means plants in a lake, and
     none touching means no plant within reach of a lake at all."""
     import nature_assets
@@ -282,6 +287,10 @@ def check_lakes(out_dir: Path = OUT_DIR, gen: Path = GEN):
     rec = np.fromfile(out_dir / "cover_clusters.bin", dtype="<f4").reshape(-1, 5).astype(np.float64)
     if len(rec) != sum(g["clusters"] for g in index):
         raise ValueError("cover_clusters.bin does not match its .json; rerun the game with -GroundCoverCheck")
+    if len(rec) == 0:
+        # No grass at all is a broken run (no material, no grass types), not a pass.
+        raise ValueError("cover_clusters.bin holds no grass clusters; rerun the game with -GroundCoverCheck "
+                         "where grass grows")
     per_kind, start = {}, 0
     for g in index:
         part = rec[start:start + g["clusters"]]
@@ -318,10 +327,16 @@ def main():
                         help="also prepare the Windswept Snow textures from the Launcher's FabLibrary folder")
     parser.add_argument("--check-lakes", action="store_true",
                         help="instead, count the grass clusters in Saved/Ground/cover_clusters.bin (written "
-                             "by a game run with -GroundCoverCheck) touching lake outlines; exit 1 if any")
+                             "by a game run with -GroundCoverCheck) inside lake outlines; exit 1 if any, "
+                             "or if the file holds no clusters")
     args = parser.parse_args()
     if args.check_lakes:
-        sys.exit(1 if check_lakes() else 0)
+        try:
+            inside = check_lakes()
+        except ValueError as e:
+            print(f"Wilderness ground lake check: FAIL: {e}")
+            sys.exit(1)
+        sys.exit(1 if inside else 0)
     grid = Grid.load()
     layers_tex, cover_tex = build(grid)
     write(layers_tex, cover_tex)

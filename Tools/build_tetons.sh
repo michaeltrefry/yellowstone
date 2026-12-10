@@ -18,7 +18,7 @@ python=python3
 # from the Launcher's Fab download if this machine has it.
 "$python" "$root/Tools/ground_cover.py" --snow
 # The pines' impostors (WILD-23), if not baked yet; without them the far pines stay billboards.
-"$root/Tools/bake_impostors.sh" || echo "impostor bake failed; far pines stay billboards" >&2
+[[ ${NATURE_IMPOSTORS:-1} == 0 ]] || "$root/Tools/bake_impostors.sh" || echo "impostor bake failed; far pines stay billboards" >&2
 
 rm -rf "$root/Content/Maps/Tetons.umap" \
     "$root/Content/__ExternalActors__/Maps/Tetons" \

@@ -180,7 +180,8 @@ class DrawDistances(unittest.TestCase):
     def test_hlods_merge_the_billboards(self):
         """streaming.hlod_use picks the far billboards: the cells' HLODs are merged from them,
         so the far forest must not vanish when the limits move, and the band billboards
-        (which stop long before the HLODs start) must not be merged twice."""
+        (which stop long before the HLODs start) must not be merged twice. The impostors are
+        merged too: as instances they cost 1-6 ms more frame time (WILD-23 review)."""
         cases = (("far", "lodgepole_pine", True, "merge"), ("band", "lodgepole_pine", True, None),
                  ("impostor", "lodgepole_pine", True, "merge"), ("cards", "lodgepole_pine", True, None),
                  ("near", "lodgepole_pine", True, None),
@@ -197,18 +198,22 @@ class GatherBillboards(unittest.TestCase):
     """gather() puts each full-size pine's billboard in a far group, and in a band group too
     when the billboard has a top card to hide."""
 
-    def groups(self, top_slot, impostor=False):
+    def gathered(self, top_slot, impostor=False, scale=1.0, far_height=1500.0):
         near = types.SimpleNamespace(path="/near", height=1500.0)
-        far = types.SimpleNamespace(path="/far", height=1500.0, top_slot=top_slot)
+        far = types.SimpleNamespace(path="/far", height=far_height, top_slot=top_slot)
         imps = {"/near": types.SimpleNamespace(path="/imp")} if impostor else {}
         meshes = types.SimpleNamespace(kinds={"lodgepole_pine": ([near], [], [far])}, impostors=imps,
                                        table={"lodgepole_pine": {"collision": False}}, collider=None)
         # x, y, quaternion, scale, sink, variant, role (0: full size)
-        placement = {"lodgepole_pine": [1000.0, 2000.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.5, 0.0]}
-        cells, counts, _ = bn.gather(placement, meshes, None)
+        placement = {"lodgepole_pine": [1000.0, 2000.0, 0.0, 0.0, 0.0, 1.0, scale, 0.0, 0.5, 0.0]}
+        with mock.patch.object(bn, "transform", side_effect=lambda loc, q, s3: s3):
+            cells, counts, _ = bn.gather(placement, meshes, None)
         self.assertEqual(counts, {"lodgepole_pine": 1})
         (groups,) = cells.values()
-        return {key: len(v) for key, v in groups.items()}
+        return groups
+
+    def groups(self, top_slot, impostor=False):
+        return {key: len(v) for key, v in self.gathered(top_slot, impostor).items()}
 
     def test_billboard_with_a_top_card_gets_a_band(self):
         self.assertEqual(self.groups(2), {("near", "/near"): 1, ("band", "/far"): 1, ("far", "/far"): 1})
@@ -219,6 +224,30 @@ class GatherBillboards(unittest.TestCase):
     def test_an_impostor_replaces_the_far_billboard(self):
         self.assertEqual(self.groups(2, impostor=True),
                          {("near", "/near"): 1, ("cards", "/far"): 1, ("impostor", "/imp"): 1})
+
+    def test_the_impostor_takes_the_near_meshs_scale_not_the_billboards(self):
+        """The impostor is a picture of the near mesh, so it has the near tree's scale s; the
+        billboard is fitted to the near tree's height (fs = s x near height / far height)."""
+        groups = self.gathered(2, impostor=True, scale=1.2, far_height=1000.0)
+        self.assertEqual(groups[("near", "/near")], [(1.2, 1.2, 1.2)])
+        self.assertEqual(groups[("impostor", "/imp")], [(1.2, 1.2, 1.2)])
+        (fs,) = {v for t in groups[("cards", "/far")] for v in t}
+        self.assertAlmostEqual(fs, 1.8)
+
+
+class FindImpostors(unittest.TestCase):
+    """find_impostors uses an impostor only when bake_impostors says it can be drawn."""
+
+    def test_only_usable_impostors_are_used_and_partial_ones_are_named(self):
+        problems = {"/a/SM_A": None, "/b/SM_B": bn.bake_impostors.MISSING,
+                    "/c/SM_C": "its quad's material slot 0 is /Game/Nature/M_PineImpostor, not /x/MI_C"}
+        warnings = []
+        found = bn.find_impostors(list(problems), problems.get, lambda p: {"mesh": p + "_Impostor"},
+                                  warnings.append)
+        self.assertEqual(found, {"/a/SM_A": "/a/SM_A_Impostor"})
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("/c/SM_C", warnings[0])
+        self.assertIn("billboards", warnings[0])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for bake_impostors' grid, picture axes and copy rotations (the HLSL nodes use the
-same math): python3 Tools/test_bake_impostors.py."""
+same math), the pixel stage's choice of pictures and the rule for a usable impostor:
+python3 Tools/test_bake_impostors.py."""
+import hashlib
 import math
 import os
 import sys
@@ -95,6 +97,88 @@ class Layout(unittest.TestCase):
             self.assertTrue(p[k].startswith(bi.IMPOSTOR_ROOT + "/SM_Pinus_contorta_G_HD/"), p[k])
         self.assertEqual(p["mesh"], bi.IMPOSTOR_ROOT + "/SM_Pinus_contorta_G_HD/SM_Pinus_contorta_G_HD_Impostor")
         self.assertFalse(bi.MATERIAL.startswith(bi.IMPOSTOR_ROOT))
+
+
+
+def directions(steps=23):
+    """View directions over the upper hemisphere (and a little below the horizon)."""
+    for a in range(steps):
+        az = 2 * math.pi * a / steps
+        for e in range(-1, steps):
+            el = math.radians(90.0 * e / (steps - 1))
+            yield (math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el))
+
+
+class PixelCells(unittest.TestCase):
+    """pixel_cells, the Python port of the pixel stage's HLSL, picks a grid triangle whose
+    weighted cells give back grid_position: the blend follows the view direction."""
+
+    # The HLSL pixel_cells was ported from. If this fails, CELL_SELECT_HLSL changed: change
+    # pixel_cells to match, check these tests, then update the hash.
+    PORTED_HLSL_SHA1 = "f6c6d45c419cebb8b3e29d7f4146a109b3cef5e9"
+
+    def test_the_port_matches_the_hlsl_it_was_written_from(self):
+        self.assertEqual(hashlib.sha1(bi.CELL_SELECT_HLSL.encode()).hexdigest(), self.PORTED_HLSL_SHA1)
+        self.assertIn(bi.CELL_SELECT_HLSL, bi.PS_HLSL)
+
+    def test_weighted_cells_reconstruct_grid_position(self):
+        for v in directions():
+            cells, w = bi.pixel_cells(v)
+            self.assertAlmostEqual(sum(w), 1.0)
+            self.assertTrue(all(x >= -1e-9 for x in w), (v, w))
+            for c in cells:
+                self.assertTrue(all(0 <= k <= bi.FRAMES - 1 for k in c), (v, cells))
+            vc = (v[0], v[1], max(v[2], 0.0))
+            g = bi.grid_position(vc)
+            got = tuple(sum(wi * c[k] for wi, c in zip(w, cells)) for k in (0, 1))
+            self.assertTrue(close(got, g, 1e-9), (v, got, g))
+
+    def test_a_picture_direction_uses_that_picture_alone(self):
+        for i in range(bi.FRAMES):
+            for j in range(bi.FRAMES):
+                cells, w = bi.pixel_cells(bi.frame_direction(i, j))
+                weight = sum(wi for wi, c in zip(w, cells) if close(c, (i, j), 1e-9))
+                self.assertAlmostEqual(weight, 1.0, places=6, msg=(i, j, cells, w))
+
+
+class UsableImpostor(unittest.TestCase):
+    """impostor_problem: an impostor draws only with its own instance and atlases."""
+
+    P = bi.impostor_paths("/Game/X/Mesh/SM_Tree")
+    OK = dict(quad_exists=True, mi_exists=True, slot0=P["material"], atlases=(P["color"], P["normal"]))
+
+    def problem(self, **change):
+        return bi.impostor_problem(self.P, **{**self.OK, **change})
+
+    def test_a_complete_impostor_is_usable(self):
+        self.assertIsNone(self.problem())
+
+    def test_never_baked(self):
+        self.assertEqual(self.problem(quad_exists=False, mi_exists=False), bi.MISSING)
+
+    def test_partial_bakes_are_not_usable(self):
+        cases = {"no instance": dict(mi_exists=False), "no quad": dict(quad_exists=False),
+                 "quad on the parent material": dict(slot0=bi.MATERIAL),
+                 "quad without a material": dict(slot0=None),
+                 "placeholder atlas": dict(atlases=("/Engine/EngineResources/Black", self.P["normal"])),
+                 "missing normal atlas": dict(atlases=(self.P["color"], None))}
+        for name, change in cases.items():
+            with self.subTest(name):
+                problem = self.problem(**change)
+                self.assertIsNotNone(problem)
+                self.assertNotEqual(problem, bi.MISSING)
+
+
+class MaterialHash(unittest.TestCase):
+    def test_hash_is_stable_and_follows_the_hlsl(self):
+        self.assertEqual(bi.material_hash(), bi.material_hash())
+        before = bi.material_hash()
+        old = bi.PS_HLSL
+        try:
+            bi.PS_HLSL = old + "\n// changed"
+            self.assertNotEqual(bi.material_hash(), before)
+        finally:
+            bi.PS_HLSL = old
 
 
 if __name__ == "__main__":

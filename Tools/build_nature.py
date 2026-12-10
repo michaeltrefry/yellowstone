@@ -305,18 +305,36 @@ class Meshes:
                                        f"within {TOP_CARD_M:.0f} m")
             self.kinds[name] = (full, small, far)
             if far and os.environ.get("NATURE_IMPOSTORS", "1") != "0":
-                for m in full:
-                    imp = bake_impostors.impostor_paths(m.path)["mesh"]
-                    if m.path not in self.impostors and exists(imp):
-                        info = MeshInfo(imp, fix_materials=False)
-                        if info.asset is not None:
-                            self.impostors[m.path] = info
+                new = [m.path for m in full if m.path not in self.impostors]
+                for near, imp in find_impostors(new, bake_impostors.check_impostor, bake_impostors.impostor_paths,
+                                                unreal.log_warning).items():
+                    info = MeshInfo(imp, fix_materials=False)
+                    if info.asset is not None:
+                        self.impostors[near] = info
             imps = sum(m.path in self.impostors for m in full) if far else 0
             log(f"{name}: {len(full)} full-size, {len(small)} sapling, {len(far)} far meshes, "
                 f"{imps} impostors")
         self.by_path = {m.path: (k, m) for k, v in self.kinds.items() for group in v for m in group}
         for near, imp in self.impostors.items():
             self.by_path[imp.path] = (self.by_path[near][0], imp)
+
+
+def find_impostors(near_paths, check, paths, warn):
+    """{near mesh path: its impostor mesh path} for the near meshes whose impostor can be
+    drawn (check(path) is None: bake_impostors.check_impostor). A quad whose material slot 0
+    is not its own instance (a bake that stopped part-way) reads black placeholder atlases
+    and draws nothing, so those trees keep their billboards, with a warning that names the
+    mesh. Meshes never baked (bake_impostors.MISSING) keep them silently."""
+    out = {}
+    for near in near_paths:
+        problem = check(near)
+        if problem is None:
+            out[near] = paths(near)["mesh"]
+        elif problem != bake_impostors.MISSING:
+            warn(f"Wilderness nature: WARNING impostor of {near} not used ({problem}); its trees keep "
+                 f"their billboards. Run IMPOSTOR_MESHES={bake_impostors.mesh_name(near)} "
+                 f"Tools/bake_impostors.sh to bake it again.")
+    return out
 
 
 def cell_of(x, y):
@@ -417,9 +435,10 @@ def configure(comp, what, settings, mesh_info, has_far):
     if what in ("band", "cards"):
         comp.set_material(mesh_info.top_slot, hidden_material())
         start_m, end_m = BILLBOARD_START_M, TOP_CARD_M if what == "band" else IMPOSTOR_START_M
-        # The far component already puts the same trees into ray tracing and the distance
-        # fields. The band keeps cast_shadow: shadows follow the draw distances, and the far
-        # component casts none nearer than TOP_CARD_M.
+        # Out of ray tracing and the distance fields. For the band, the far component puts the
+        # same trees there. The cards' trees are there only as the near meshes, out to
+        # NEAR_END_M: past it nothing of them is (the impostors stay out, see below). Both keep
+        # cast_shadow: shadows follow the draw distances.
         comp.set_editor_property("visible_in_ray_tracing", False)
         comp.set_editor_property("affect_distance_field_lighting", False)
     if what in ("far", "mid"):

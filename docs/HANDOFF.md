@@ -254,9 +254,11 @@ invisible material `/Game/Nature/M_HiddenCard` (masked, opacity 0; `build_nature
 makes it): from the ground that card reads as a flat disc across the trunk. Past 120 m
 the billboards keep it. Where an impostor of the near mesh is baked (see *Pine impostors*
 below, WILD-23), the impostor replaces the far billboard from `IMPOSTOR_START_M` (55 m)
-and the band (the "cards" component) stops there too. The band casts
-shadows but stays out of ray tracing and the distance fields, which the far component
-already covers; `build_nature.py` warns if a pine billboard has no `Top_baked` slot (its
+and the band (the "cards" component) stops there too. The band and the cards cast
+shadows but stay out of ray tracing and the distance fields. For the band the far
+billboards are there instead. For the cards nothing is: the impostors stay out too (see
+*Pine impostors*), so past 55 m no part of an impostor pine is in ray tracing or the
+distance fields. `build_nature.py` warns if a pine billboard has no `Top_baked` slot (its
 card would show again). Only the far component goes into the HLOD merge
 (`streaming.hlod_use`); saplings of tree kinds stop drawing at
 `SAPLING_END_M` (35 m) and get no billboard; boulders, scree and cliff rock stop at their
@@ -282,9 +284,28 @@ the base colour), a 2048² texture with each picture's normal (RG) and coverage 
 folder is made from Fab meshes, so it is git-ignored (see [FAB_ASSETS.md](FAB_ASSETS.md));
 the parent material `/Game/Nature/M_PineImpostor` is our own and committed (the script makes
 it). `build_nature.sh` and `build_tetons.sh` run the bake first for meshes not baked yet;
-`IMPOSTOR_REBAKE=1` rebakes, `IMPOSTOR_MESHES=a,b` bakes only those, `IMPOSTOR_DEBUG=1` also
-writes the captures to `Saved/Impostors`. `NATURE_IMPOSTORS=0 Tools/build_nature.sh` builds
-the old billboards instead.
+`IMPOSTOR_REBAKE=1` rebakes, `IMPOSTOR_MESHES=a,b` bakes only those (a name that is not a
+full-size pine mesh of the checkout fails the run), `IMPOSTOR_DEBUG=1` also writes the
+captures to `Saved/Impostors`. `NATURE_IMPOSTORS=0 Tools/build_nature.sh` (or
+`build_tetons.sh`) skips the bake and builds the old billboards instead.
+
+- When an impostor is used: `bake_impostors.check_impostor` (the rule is `impostor_problem`)
+  wants the quad, its material instance, the quad's material slot 0 set to that instance,
+  and the instance reading its own two atlases. A quad still on the parent material reads
+  the engine's black placeholder atlases, coverage 0, and its trees would vanish. The bake
+  saves the textures, then the instance, then the quad with the instance already set, checks
+  every save and checks the result; `build_nature.py` (`find_impostors`) uses an impostor only
+  when the check passes, else keeps that mesh's billboards and logs a warning naming it; its
+  log line per kind counts the impostors actually used. A later bake redoes a mesh that fails
+  the check.
+- The bake cannot hang a build: any error in the script logs `Wilderness impostors: FAILED`
+  and quits the editor, and `bake_impostors.sh` stops the editor after `IMPOSTOR_TIMEOUT_S`
+  (default 2400 s) and fails. The build scripts then go on with billboards.
+- `M_PineImpostor` is rebuilt and saved only when it is missing, when `material_hash()` (its
+  HLSL, constants and `build_material` code) differs from the hash in its
+  `WildernessImpostorHash` metadata tag, or on `IMPOSTOR_REBAKE=1`. A run with nothing to bake
+  leaves the committed asset untouched; after changing the material code, commit the asset
+  the next bake saves.
 
 - How the bake works: all 144 copies of the mesh stand in one grid, each turned so its view
   direction faces one orthographic scene capture (8192², about 2 cm a pixel, so Nanite keeps
@@ -297,7 +318,8 @@ the old billboards instead.
   stage blends the three pictures nearest the view direction, each read where the view ray
   crosses that picture's plane, and lights the result with the baked normals. The quad's
   normal gives the tree's yaw, so the merged HLOD meshes (no instance transform) turn the
-  same way; there the tree's scale reads as 1 (see *Known issues*).
+  same way; there the tree's scale reads as 1 and its quad comes out a parallelogram (see
+  *Known issues*).
 - The impostor component: no world position offset cut-off (`world_position_offset_disable_distance`
   stays 0), `ShadowCacheInvalidationBehavior` Rigid (the shadow faces the light, which does
   not move), out of ray tracing and the distance fields (they would see the stored quad, a
@@ -893,6 +915,24 @@ alpine_lake (no pines in view) ran 63.6 / 38.7 fps with the old map and 58.8 / 6
 with the new one in two interleaved pairs at load 14–25: the machine's load, not the map,
 set its frame rate that morning.
 
+**Pine impostors in the HLODs: merged or instanced (WILD-23 review, 2026-12-10).** Three
+interleaved rounds of three maps: before WILD-23, impostors merged into the HLODs (as
+built), and impostors as HLOD instances. Same method as above; the 1-minute load was 5.4–8.6,
+and other programs kept the GPU busier than in the run above (GPU times about 5 ms higher
+in every map).
+
+| View | Map | GPU ms (median) | Frame ms (median) |
+|---|---|---|---|
+| sagebrush_flats | before | 18.70, 18.55, 17.75 (18.55) | 22.47, 22.44, 21.49 (22.44) |
+| sagebrush_flats | merged | 19.23, 19.97, 18.74 (19.23) | 23.51, 24.51, 23.04 (23.51) |
+| sagebrush_flats | instanced | 18.36, 18.09, 17.81 (18.09) | 25.42, 24.57, 24.42 (24.57) |
+| forest_edge | before | 19.05, 19.03, 18.16 (19.03) | 21.23, 21.09, 20.06 (21.09) |
+| forest_edge | merged | 19.47, 19.02, 18.15 (19.02) | 21.28, 20.86, 19.85 (20.86) |
+| forest_edge | instanced | 18.19, 17.51, 17.27 (17.51) | 27.55, 26.91, 25.99 (26.91) |
+
+The frame time equals the render thread's time in every run, so these runs are bound by
+the render thread, and the instances cost it 1–6 ms. The HLODs stay merged.
+
 **Billboards no longer drawn inside the near pines (WILD-21, 2026-12-09).** Interleaved
 runs, the map before and after the rebuild swapped between runs, 15 s warm-up and 8 s
 measured, CSV median GPU time over the second half of each run; the 1-minute load was
@@ -1197,11 +1237,28 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
   pines draw impostors past 55 m, so it shows only where no impostor is baked.
 - **Impostors (WILD-23).** Up close (55–100 m) an impostor's crown is a soft, even blob:
   the pictures average the needles, so it lacks the gaps and dark depths of the real crown,
-  and it reads slightly greyer than the near meshes. In the merged HLODs (past 1.5 km) every
-  tree has scale 1 (the shader reads the scale from the instance transform, which a merged
-  mesh does not have), so spruce there are up to 31% smaller and pines up to 25% off, and a
-  tree's centre can sit up to 4 m off (about 2 pixels at that distance). The
-  impostors cost about 0.6–0.7 ms of GPU time at sagebrush_flats and forest_edge (*Frame
+  and it reads slightly greyer than the near meshes.
+- **Impostor shapes in the merged HLODs (WILD-23).** Past 1.5 km the impostors are merged
+  meshes, which have no instance transform, so the vertex stage reads every tree's scale as 1.
+  The stored corners are at the true scale s (pines 0.8–1.25, spruce 1.0–1.45), so each corner
+  finds a different centre and the quad comes out a parallelogram, not a rectangle. Its centre
+  is right. Simulating the shader (`G_HD` mesh, 1920×1080, 90° FOV, views 5–60° down, every
+  yaw) gives:
+  - width (2 − s)/s to 1 times the correct width: 0.38–1.00 at s = 1.45, 0.60–1.00 at 1.25,
+    1.00–1.50 at 0.8;
+  - top and bottom edges tilted by up to 2° (5° down), 10° (20°), 18° (40°) and 23° (60°) at
+    s = 1.45, about half that at 0.8 and 1.25;
+  - height within 1–10%;
+  - corners off by at most 1.6 px at 1.5 km and 0.8 px at 3 km, where a tree is about 12 px
+    and 6 px tall.
+
+  Tried and not used: the impostors as HLOD instances (`streaming.hlod_use` "instance", the
+  aspens' policy), which keeps each tree's transform and fixes the shapes. Its 1.2 km photo
+  matched the merged one, and GPU time fell, but frame time rose because the render thread
+  carries the extra instances: in three interleaved rounds against the merged map,
+  forest_edge's median frame time rose from 20.86 to 26.91 ms and sagebrush_flats' from
+  23.51 to 24.57 ms (GPU 19.02 → 17.51 ms and 19.23 → 18.09 ms).
+- **Impostor cost and lighting (WILD-23).** The impostors cost about 0.6–0.7 ms of GPU time at sagebrush_flats and forest_edge (*Frame
   rate*), mostly Nanite rasterising the masked quads. They are out of ray tracing and the
   distance fields, so Lumen's hardware rays no longer hit the far pines (no visible change
   in the photos). A checkout that has the pack but has not run `Tools/bake_impostors.sh`

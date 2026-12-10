@@ -32,8 +32,17 @@ r.Nanite.MaxPixelsPerEdge 1.
 Scene captures of Nanite meshes render nothing until the editor has ticked a few frames, and
 -ExecutePythonScript runs before that (and exits when the script returns). So this runs from
 -ExecCmds="py ..." and does its work from a tick callback: Tools/bake_impostors.sh.
-IMPOSTOR_REBAKE=1 rebakes meshes that already have impostors; IMPOSTOR_MESHES=a,b only those
-mesh names.
+IMPOSTOR_REBAKE=1 rebakes meshes that already have impostors (and rebuilds MATERIAL);
+IMPOSTOR_MESHES=a,b only those mesh names (an unknown name fails the run).
+
+MATERIAL is rebuilt and saved only when it is missing, when the hash of its HLSL and settings
+(material_hash, kept in the asset's MATERIAL_HASH_TAG metadata) has changed, or on
+IMPOSTOR_REBAKE, so a run with nothing to bake leaves the committed asset untouched.
+
+An impostor is drawn only when its quad's material slot 0 is its own material instance and
+that instance reads its own two atlases (impostor_problem; build_nature.py checks the same
+before it uses one). The bake saves the textures, then the instance, then the quad with the
+instance already set, so a run that stops part-way leaves no quad that would draw nothing.
 
 The runtime side (the material's two HLSL nodes) must use the same grid, frame axes and
 cell size; the functions below are shared with Tools/test_bake_impostors.py.
@@ -76,6 +85,8 @@ MAX_WPO_CM = 3000.0
 # coverage under the 0.5 cut-off, and far forest vanished (WILD-23). Reading a sharper mip keeps
 # the coverage right on average; temporal anti-aliasing smooths the rest.
 MAX_MIP = 2.0
+# Metadata tag on MATERIAL holding material_hash() of the build that made it.
+MATERIAL_HASH_TAG = "WildernessImpostorHash"
 
 
 # --- the grid (plain Python, shared with the HLSL below and the tests) ------------------
@@ -108,6 +119,23 @@ def grid_position(d, n=FRAMES):
     px, py = d[0] / s, d[1] / s
     ox, oy = px + py, px - py
     return ((ox * 0.5 + 0.5) * (n - 1), (oy * 0.5 + 0.5) * (n - 1))
+
+
+def pixel_cells(v, n=FRAMES):
+    """Python port of CELL_SELECT_HLSL (the pixel stage's choice of pictures): for a view
+    direction v (tree space, from the tree towards the viewer), the three grid cells
+    (column, row) of the grid triangle that v falls in and their weights. The weighted mean
+    of the cells is grid_position(v), so the blend moves smoothly across the grid.
+    test_bake_impostors.py pins the HLSL this was written against: change both together."""
+    vx, vy, vz = v[0], v[1], max(v[2], 0.0)
+    t = abs(vx) + abs(vy) + vz
+    px, py = vx / t, vy / t
+    gx, gy = ((px + py) * 0.5 + 0.5) * (n - 1.0), ((px - py) * 0.5 + 0.5) * (n - 1.0)
+    bx, by = (min(max(math.floor(g), 0.0), n - 2.0) for g in (gx, gy))
+    fx, fy = (min(max(g - b, 0.0), 1.0) for g, b in ((gx, bx), (gy, by)))
+    if fx + fy < 1.0:
+        return [(bx, by), (bx + 1, by), (bx, by + 1)], [1.0 - fx - fy, fx, fy]
+    return [(bx + 1, by + 1), (bx + 1, by), (bx, by + 1)], [fx + fy - 1.0, 1.0 - fy, 1.0 - fx]
 
 
 def frame_axes(d):
@@ -154,6 +182,49 @@ def impostor_paths(mesh_path):
     folder = f"{IMPOSTOR_ROOT}/{name}"
     return {"folder": folder, "mesh": f"{folder}/SM_{base}_Impostor", "material": f"{folder}/MI_{base}_Impostor",
             "color": f"{folder}/T_{base}_ImpColor", "normal": f"{folder}/T_{base}_ImpNormal"}
+
+
+MISSING = "not baked"
+
+
+def impostor_problem(paths, quad_exists, mi_exists, slot0, atlases):
+    """Why the impostor with these impostor_paths cannot be drawn, or None if it can.
+    slot0 is the package path of the quad's material slot 0, atlases those of the instance's
+    ColorAtlas and NormalAtlas (None where unset). A quad still on the parent material reads
+    the engine's black placeholder atlases: coverage 0, so its trees would vanish."""
+    if not quad_exists and not mi_exists:
+        return MISSING
+    if not quad_exists:
+        return f"no quad mesh {paths['mesh']}"
+    if not mi_exists:
+        return f"no material instance {paths['material']}"
+    if slot0 != paths["material"]:
+        return f"its quad's material slot 0 is {slot0}, not {paths['material']}"
+    for key, got in zip(("color", "normal"), atlases):
+        if got != paths[key]:
+            return f"its {key} atlas is {got}, not {paths[key]}"
+    return None
+
+
+def _package(obj):
+    return obj.get_path_name().split(".")[0] if obj else None
+
+
+def check_impostor(mesh_path):
+    """impostor_problem for the near mesh mesh_path, read from the assets (editor only)."""
+    lib = unreal.EditorAssetLibrary
+    paths = impostor_paths(mesh_path)
+    quad_exists, mi_exists = lib.does_asset_exist(paths["mesh"]), lib.does_asset_exist(paths["material"])
+    slot0, atlases = None, (None, None)
+    if quad_exists and mi_exists:
+        quad = unreal.load_asset(paths["mesh"])
+        mi = unreal.load_asset(paths["material"])
+        slot0 = _package(quad.get_material(0)) if isinstance(quad, unreal.StaticMesh) else None
+        if isinstance(mi, unreal.MaterialInstanceConstant):
+            get = unreal.MaterialEditingLibrary.get_material_instance_texture_parameter_value
+            atlases = tuple(_package(get(mi, n)) if lib.does_asset_exist(paths[k]) else None
+                            for n, k in (("ColorAtlas", "color"), ("NormalAtlas", "normal")))
+    return impostor_problem(paths, quad_exists, mi_exists, slot0, atlases)
 
 
 # --- HLSL ----------------------------------------------------------------------------------
@@ -220,17 +291,9 @@ Mip = clamp(log2(texPerCm / max(pxPerCm * s, 1e-6)), 0.0, MaxMip);
 return C + s * (q.x * right + q.y * up) - WorldPos;
 """
 
-# Pixel stage: the three pictures nearest the view direction (a triangle of the grid, weighted
-# by where the direction falls in it). Each is read where the view ray through this pixel
-# crosses that picture's plane. Returns base colour; NormalWS and Opacity (coverage).
-PS_HLSL = COMMON_HLSL + r"""
-float3 v = VL;
-v.z = max(v.z, 0.0);
-v = normalize(v + float3(0.0, 0.0, 1e-5));
-float3 up = G.Up(v);
-float3 right = cross(v, up);
-float3 P = Q.x * right + Q.y * up;
-float2 p = v.xy / (abs(v.x) + abs(v.y) + v.z);
+# The pixel stage's choice of pictures: the grid triangle the view direction v falls in, and
+# the weights of its three cells (ported to Python as pixel_cells; keep the two in step).
+CELL_SELECT_HLSL = r"""float2 p = v.xy / (abs(v.x) + abs(v.y) + v.z);
 float2 g = (float2(p.x + p.y, p.x - p.y) * 0.5 + 0.5) * (Frames - 1.0);
 float2 b = clamp(floor(g), 0.0, Frames - 2.0);
 float2 f = saturate(g - b);
@@ -246,7 +309,19 @@ else
     cells[0] = b + 1.0; cells[1] = b + float2(1, 0); cells[2] = b + float2(0, 1);
     w[0] = f.x + f.y - 1.0; w[1] = 1.0 - f.y; w[2] = 1.0 - f.x;
 }
-float texels = AtlasSize / Frames;
+"""
+
+# Pixel stage: the three pictures nearest the view direction (a triangle of the grid, weighted
+# by where the direction falls in it). Each is read where the view ray through this pixel
+# crosses that picture's plane. Returns base colour; NormalWS and Opacity (coverage).
+PS_HLSL = COMMON_HLSL + r"""
+float3 v = VL;
+v.z = max(v.z, 0.0);
+v = normalize(v + float3(0.0, 0.0, 1e-5));
+float3 up = G.Up(v);
+float3 right = cross(v, up);
+float3 P = Q.x * right + Q.y * up;
+""" + CELL_SELECT_HLSL + r"""float texels = AtlasSize / Frames;
 float3 col = 0.0;
 float3 nrm = 0.0;
 float cov = 0.0;
@@ -396,13 +471,27 @@ def _compiled(mat, name):
     return mat
 
 
-def build_material():
+def material_hash():
+    """Hash of everything build_material puts into MATERIAL: its HLSL, the constants it uses
+    and its own code."""
+    import hashlib
+    import inspect
+    parts = (VS_HLSL, PS_HLSL, repr((FRAMES, ATLAS, MAX_MIP, MAX_WPO_CM)), inspect.getsource(build_material))
+    return hashlib.sha1("\0".join(parts).encode("utf-8")).hexdigest()
+
+
+def build_material(force=False):
     """MATERIAL: the impostor quad's material, with engine textures as placeholders (each mesh's
-    instance sets its own). Our own: no Fab content, so it is committed."""
+    instance sets its own). Our own: no Fab content, so it is committed. Left as it is (not
+    saved) when its stored hash matches material_hash(), unless force."""
     lib, mel = unreal.EditorAssetLibrary, unreal.MaterialEditingLibrary
     folder, name = MATERIAL.rsplit("/", 1)
+    want = material_hash()
     if lib.does_asset_exist(MATERIAL):
         mat = unreal.load_asset(MATERIAL)
+        if not force and lib.get_metadata_tag(mat, MATERIAL_HASH_TAG) == want:
+            log(f"{MATERIAL}: up to date")
+            return mat
         _clear(mat)
     else:
         mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, folder, unreal.Material,
@@ -468,8 +557,10 @@ def build_material():
     mel.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
     mel.connect_material_property(spec, "", unreal.MaterialProperty.MP_SPECULAR)
     _compiled(mat, MATERIAL)
+    lib.set_metadata_tag(mat, MATERIAL_HASH_TAG, want)
     if not lib.save_loaded_asset(mat, False):
         raise RuntimeError(f"could not save {MATERIAL}")
+    log(f"{MATERIAL}: rebuilt and saved")
     return mat
 
 
@@ -503,7 +594,8 @@ def composite_material():
         mel.connect_material_expressions(src[n], "", c, n)
     mel.connect_material_property(c, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     _compiled(mat, "impostor composite")
-    lib.save_loaded_asset(mat, False)
+    if not lib.save_loaded_asset(mat, False):
+        raise RuntimeError(f"could not save {path}")
     return mat
 
 
@@ -638,10 +730,12 @@ class Bake:
         for a in self.actors:
             a.destroy_actor()
         self.actors = []
-        quad = build_quad(paths["mesh"], self.centre, self.a, self.c, self.material)
+        # The instance first, so the quad is saved only ever with it (see impostor_problem).
         mi = self.save_instance(paths["material"], made)
-        quad.set_material(0, mi)
-        unreal.EditorAssetLibrary.save_loaded_asset(quad, False)
+        build_quad(paths["mesh"], self.centre, self.a, self.c, mi)
+        problem = check_impostor(self.path)
+        if problem is not None:
+            raise RuntimeError(f"{mesh_name(self.path)}: impostor unusable after the bake: {problem}")
         log(f"{mesh_name(self.path)}: a {self.a:.0f} cm, c {self.c:.0f} cm, picture {self.cell:.0f} cm -> "
             f"{paths['folder']}")
 
@@ -701,30 +795,42 @@ class Bake:
 
 def meshes_to_bake():
     """Full-size near meshes of the kinds with far meshes, once each (the spruce share the
-    lodgepole's), that this checkout has; minus those already baked unless IMPOSTOR_REBAKE."""
+    lodgepole's), that this checkout has; minus those already baked unless IMPOSTOR_REBAKE.
+    IMPOSTOR_MESHES=a,b: only those (rebaked); a name that is none of them fails."""
     lib = unreal.EditorAssetLibrary
     table = nature_assets.load()
     only = [m for m in os.environ.get("IMPOSTOR_MESHES", "").split(",") if m]
     rebake = bool(os.environ.get("IMPOSTOR_REBAKE")) or bool(only)
-    out = []
+    full = []  # full-size near mesh paths, once each
     for kind in table.values():
         if not kind.get("far"):
             continue
         for path in kind["near"]:
-            if path in out or not lib.does_asset_exist(path):
-                continue
-            if only and mesh_name(path) not in only:
+            if path in full or not lib.does_asset_exist(path):
                 continue
             mesh = unreal.load_asset(path)
             if not isinstance(mesh, unreal.StaticMesh):
                 continue
             box = mesh.get_bounding_box()
-            if box.max.z - box.min.z < SAPLING_MAX_M * 100:
-                continue
-            if not rebake and lib.does_asset_exist(impostor_paths(path)["material"]):
+            if box.max.z - box.min.z >= SAPLING_MAX_M * 100:
+                full.append(path)
+    names = [mesh_name(p) for p in full]
+    unknown = sorted(set(only) - set(names))
+    if unknown:
+        raise RuntimeError(f"IMPOSTOR_MESHES names no full-size pine mesh of this checkout: {', '.join(unknown)} "
+                           f"(they are: {', '.join(names) or 'none'})")
+    out = []
+    for path in full:
+        if only and mesh_name(path) not in only:
+            continue
+        if not rebake:
+            problem = check_impostor(path)
+            if problem is None:
                 log(f"{mesh_name(path)}: already baked (IMPOSTOR_REBAKE=1 to rebake)")
                 continue
-            out.append(path)
+            if problem != MISSING:
+                log(f"{mesh_name(path)}: rebaking: {problem}")
+        out.append(path)
     return out
 
 
@@ -755,20 +861,31 @@ def _tick(_dt):
             s["bake"] = None
             s["done"] += 1
     except Exception as e:  # noqa: BLE001 (any failure must end the editor run, not hang it)
-        unreal.log_error(f"Wilderness impostors: FAILED: {e!r}")
-        import traceback
-        unreal.log_error(traceback.format_exc())
-        unreal.WildernessBuildLibrary.quit_editor_now()
+        _fail(e)
     finally:
         s["busy"] = False
 
 
+def _fail(e):
+    unreal.log_error(f"Wilderness impostors: FAILED: {e!r}")
+    import traceback
+    unreal.log_error(traceback.format_exc())
+    unreal.WildernessBuildLibrary.quit_editor_now()
+
+
 def main():
+    try:
+        _start()
+    except Exception as e:  # noqa: BLE001 (any failure must end the editor run, not hang it)
+        _fail(e)
+
+
+def _start():
     world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
     for cmd in ("r.Nanite.MaxPixelsPerEdge 1", "r.TextureStreaming 0"):
         unreal.SystemLibrary.execute_console_command(world, cmd)
     unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()
-    material = build_material()
+    material = build_material(force=bool(os.environ.get("IMPOSTOR_REBAKE")))
     todo = meshes_to_bake()
     log(f"{len(todo)} mesh(es) to bake: {', '.join(mesh_name(p) for p in todo) or 'none'}")
     _state.update(world=world, todo=todo, done=0, ticks=0, bake=None, material=material,

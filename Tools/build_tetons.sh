@@ -17,6 +17,8 @@ python=python3
 # The ground maps for the terrain material and its grass (WILD-5), and the snow textures
 # from the Launcher's Fab download if this machine has it.
 "$python" "$root/Tools/ground_cover.py" --snow
+# The distant terrain's mesh around the map (WILD-18), from the committed height grids.
+"$python" "$root/Tools/distant_mesh.py"
 # The pines' impostors (WILD-23), if not baked yet; without them the far pines stay billboards.
 [[ ${NATURE_IMPOSTORS:-1} == 0 ]] || "$root/Tools/bake_impostors.sh" || echo "impostor bake failed; far pines stay billboards" >&2
 
@@ -31,7 +33,7 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 "$editor" "$root/Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root/Tools/build_tetons.py" \
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
-    grep -E 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness ground: |Wilderness streaming: |LogWildernessBuild|Traceback|Error: ' |
+    grep -E 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness ground: |Wilderness streaming: |Wilderness distant: |LogWildernessBuild|Traceback|Error: ' |
     sed -E 's/^\[[^]]+\]\[[^]]+\]//' | tee "$log" || true
 
 # The far forest's HLODs: built locally from the Fab meshes, never committed (WILD-7).

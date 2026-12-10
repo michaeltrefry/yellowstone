@@ -36,6 +36,9 @@ if ($LASTEXITCODE -ne 0) { throw "nature_placement.py failed" }
 # from the Epic Games Launcher's Fab download, which ground_cover.py finds on a Mac only.
 & $python "$root\Tools\ground_cover.py" --snow
 if ($LASTEXITCODE -ne 0) { throw "ground_cover.py failed" }
+# The distant terrain's mesh around the map (WILD-18), from the committed height grids.
+& $python "$root\Tools\distant_mesh.py"
+if ($LASTEXITCODE -ne 0) { throw "distant_mesh.py failed" }
 
 # The pines' impostors (WILD-23, Tools/bake_impostors.py; same as bake_impostors.sh), if not
 # baked yet; without them the far pines stay billboards. Set NATURE_IMPOSTORS=0 to skip.
@@ -65,7 +68,7 @@ if ($env:NATURE_IMPOSTORS -ne '0') {
 $built = $false
 & $editor "$root\Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root\Tools\build_tetons.py" `
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
-    Select-String -Pattern 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness ground: |Wilderness streaming: |LogWildernessBuild|Traceback|Error: ' |
+    Select-String -Pattern 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness ground: |Wilderness streaming: |Wilderness distant: |LogWildernessBuild|Traceback|Error: ' |
     ForEach-Object {
         $line = $_.Line -replace '^\[[^\]]+\]\[[^\]]+\]', ''
         if ($line -match 'Wilderness: built /Game/Maps/Tetons') { $built = $true }

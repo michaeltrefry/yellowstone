@@ -14,6 +14,7 @@ class AWildernessLake;
 class UHLODLayer;
 class UMaterialExpression;
 class UMaterialInterface;
+class UStaticMesh;
 
 /**
  * Editor-only world-building operations the Python build scripts call
@@ -139,6 +140,24 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
 	static TArray<FVector> GetInstanceLocations(UPrimitiveComponent* Component);
+
+	/**
+	 * Build the static mesh PackageName (e.g. /Game/Terrain/SM_DistantTerrain) from MeshFile, a WDM2 file
+	 * written by Tools/distant_mesh.py: positions (world cm), normals, the material's layer weights, the forest
+	 * share and the lake share (UV channels 1-3, see the code) and triangles. Nanite on, no collision, no distance field, one material
+	 * slot with Material.
+	 * An existing mesh of that name is rebuilt in place, so actors that show it keep it. Null on an error.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static UStaticMesh* BuildDistantTerrainMesh(const FString& MeshFile, const FString& PackageName,
+		UMaterialInterface* Material);
+
+	/**
+	 * Spawn a blocking volume (an invisible wall: blocks pawns, not the camera's visibility traces) whose box
+	 * runs from Min to Max (world cm).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static AActor* SpawnBlockingBox(const FString& Label, FVector Min, FVector Max);
 
 	/**
 	 * End a scripted editor run now, with exit code 0: flush the log, then exit without the

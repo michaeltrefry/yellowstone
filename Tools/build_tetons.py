@@ -18,6 +18,7 @@ PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 GENERATED = os.path.join(PROJECT, "SourceData", "generated")
 sys.path.insert(0, os.path.join(PROJECT, "Tools"))
 import build_cloud_shadows  # noqa: E402
+import build_distant  # noqa: E402
 import build_ground  # noqa: E402
 import build_nature  # noqa: E402
 import streaming  # noqa: E402
@@ -119,6 +120,9 @@ def main():
     # The moving cloud shadows' materials (WILD-16); the game applies them to the sun.
     build_cloud_shadows.build()
     wilderness_plugin_water.build_lakes(meta)
+    # The terrain beyond the playable map, to the horizon, and the walls at its edge (WILD-18);
+    # Tools/distant_mesh.py wrote its mesh file (build_tetons.sh runs it).
+    build_distant.build(meta)
     place_player_start(meta)
     build_nature.build(landscape, meshes=nature_meshes)
     # Only the nature cells stream; the terrain (~260 MB of heightmap), lakes and sky stay

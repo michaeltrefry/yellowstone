@@ -60,6 +60,8 @@ public:
 	virtual bool SupportsKeyboardFocus() const override { return true; }
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 	virtual FReply OnAnalogValueChanged(const FGeometry& MyGeometry, const FAnalogInputEvent& InAnalogInputEvent) override;
+	/** Forget the stick: its release may go to whatever has the focus now, which would leave the cursor drifting. */
+	virtual void OnFocusLost(const FFocusEvent& InFocusEvent) override;
 	virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FNavigationReply OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent) override;
@@ -84,7 +86,8 @@ private:
 	/** Cursor position on the picture, 0..1 across and down. */
 	FVector2D CursorUV = FVector2D(0.5, 0.5);
 
-	/** The gamepad's left stick (X right, Y up), -1..1. */
+	/** The gamepad's left stick (X right, Y up), -1..1. Zero when the map opens (a new widget each time) and when it loses
+	 *  the focus. */
 	FVector2D Stick = FVector2D::ZeroVector;
 
 	/** Geometry of the last tick, for WorldToAbsolute. */

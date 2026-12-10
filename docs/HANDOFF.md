@@ -81,13 +81,13 @@ input assets.
 | `-ViewDrop` | With `-ViewFrom`: fall from there instead, for example into a lake to check swimming. |
 | `-ViewWalk=S` | With `-ViewDrop`: once on the ground, walk forward for S seconds (for photos taken while or after the camera moves). |
 | `-MapOpen=S` | Open the map S game seconds after start (with `-AutoPhoto` at a later delay, the photo shows it). |
-| `-MapTeleport=X,Y` | At `-MapTeleportAt=S` (default 8) open the map, put its cursor on world X, Y (cm) and confirm: the same code as a click. Logs `Wilderness: teleport ...` (where it landed and why: at the point, moved N m, or the fallback), the fade's `Wilderness: teleport fade: ...` lines (see *In-game map*) and, once settled and faded in (3 s or more later), `Wilderness: teleport result ...` with the distance from the chosen point, standing (floor slope) or swimming, and whether the capsule overlaps anything. Anything but two numbers logs an error and does not teleport. |
+| `-MapTeleport=X,Y` | At `-MapTeleportAt=S` (default 8) open the map, put its cursor on world X, Y (cm) and confirm: the same code as a click. Logs `Wilderness: teleport ...` (where it landed and why: at the point, moved N m, or the fallback), the fade's `Wilderness: teleport fade: ...` lines (see *In-game map*) and, once settled and faded in (3 s or more later), `Wilderness: teleport result ...` with the distance from the chosen point, standing (floor slope) or swimming, and whether the capsule overlaps anything. Anything but two numbers (`12x,450000`, `1,,2`, an empty `-MapTeleport=`) logs an error and does not teleport. |
 | `-MapTeleport=X,Y;X,Y;...` | Several teleports in one run (quote the argument for the shell): each one second after the previous one's result, then the game quits 2 s after the last result. Logs `Wilderness: scripted teleport N of M ...` before each. |
 | `-MapTeleportGap=S` | With several points: confirm each S game seconds after the previous confirm instead, for example during the previous teleport's fade or hold. |
 | `-TeleportPhotos` | Take a photo when each teleport's fade-in ends, and on the first teleport also half-way through the fade-out and the fade-in. Combine with `-AutoPhoto -AutoPhotoDelay=900` so mouse movement over the window cannot turn the camera (the chain quits first). |
 | `-TeleportNotLoaded` | While a teleport fades, the streaming queries report "not loaded", so the hold runs into its timeout (`-SpawnWaitTimeout=s`, default 30). |
 | `-TeleportFadeRadius=cm` | The radius the fade waits for after the player is set down (default 30000, 300 m; at or below the hold's 5000 the extra wait is off). |
-| `-MapInputTest=mouse` or `=gamepad` | With `-MapTeleport`: reach the point through simulated input instead (see *In-game map*). Logs `Wilderness map input test (...): PASS/FAIL ...` per step and `N passed, M failed`. |
+| `-MapInputTest=mouse`, `=gamepad`, `=fade` or `=cancel` | With `-MapTeleport`: reach the point through simulated input instead (`mouse`, `gamepad`), check that input does nothing during the teleport fade (`fade`) or that closing the map reopened during the fade-out cancels the teleport (`cancel`); see *In-game map*. Uses only the first point (more log an error and are dropped). Logs `Wilderness map input test (...): PASS/FAIL ...` per step and `N passed, M failed`. `fade` and `cancel` quit when done; run them without `-AutoPhoto`, which blocks move and look input. |
 | `-TeleportTraceMiss` | Treat every teleport's ground sweep as a miss, to test the fallback. |
 
 The map's test flags (`-MapOpen`, `-MapTeleport`, `-MapTeleportGap`, `-MapInputTest`, `-TeleportTraceMiss`, `-TeleportPhotos`, `-TeleportNotLoaded`, `-TeleportFadeRadius`) are compiled out of shipping builds.
@@ -787,11 +787,11 @@ shutter and unregistering the input guard.
   `=gamepad` (the same with View, View held, View, B; then the left stick: at tilt 0.6 for 1 s it
   must move the cursor its speed times the real time taken, within 15%; it steers the cursor to
   within 1.5 m of the point while the test sends Slate's mouse moves for a pointer resting on the
-  map where it opened; released, the cursor must not move; A held with repeats: no jump).
+  map where it opened; released, the cursor must not move; pushed and then the focus cleared before its release, the cursor must not move either; A held with repeats: no jump). `=fade` and `=cancel` are described under *Teleport fade*.
   `WildernessRunMapInputTest` (`Source/Wilderness/WildernessMapInputTest.*`)
   sends the events into `FSlateApplication::Process*Event`, the same entry point as the
   platform's real input, so they go through the input guard, the viewport, the Enhanced Input
-  mapping and the map widget. Both passed (10/10 and 13/13 since WILD-20). The steering asks for
+  mapping and the map widget. Both passed (10/10, and 14/14 for the gamepad since the WILD-20 review fixes). The steering asks for
   the tilt whose speed (`StickCursorSpeed`) would cover the distance left in 0.25 s, so it closes
   in without overshooting at any frame rate (the WILD-19 version's lowest tilt, 0.45, moved the
   cursor 13 m a frame at 60 fps against the 1.5 m tolerance). During the stick steps the map
@@ -812,7 +812,15 @@ shutter and unregistering the input guard.
 2. **Black.** When it is black, `TravelTo` moves the player and the hold of steps 5 and 6 above
    runs. The screen stays black until the player is set down, and then until the nature cells
    within 300 m (`TeleportFadeStreamingRadius`) are activated too, at most 2 s more
-   (`TeleportFadeExtraWait`), so the trees just past the hold's 50 m do not pop in.
+   (`TeleportFadeExtraWait`), so the trees just past the hold's 50 m do not pop in. That query asks
+   every 0.1 s (`StreamingCheckInterval`, as the hold does) and only about the nature cells' grid
+   (`NatureGridName`, `MainPartition`; `TargetGrids`), so a future grid whose loading range is
+   shorter than 300 m cannot hold the screen black for the whole 2 s every time (today the only
+   other grid, the HLODs', loads within 32 km). At the first fade
+   the character checks that the grid exists and logs `... asks about grid MainPartition only: 245
+   of the 307 streaming cells (by grid: MainPartition 245, HLOD0 62)`; if no cell is in that grid
+   it warns and asks about every grid. If the hold timed out, the fade comes in at once (`the hold
+   timed out`); `TravelTo` resets that flag, so only this travel's own hold counts.
 3. **In.** It fades back in over 0.5 s (`TeleportFadeInSeconds`), so even a teleport that needs no
    wait (a lake far from any tree) takes 0.8 s and looks deliberate.
 
@@ -822,21 +830,42 @@ Details:
   (1 − A)^(1/2.2) of the brightness on screen (a photo at A = 0.43 kept 78%), so a linear ramp
   stayed bright and went dark only at the end. The character passes 1 − (1 − t)^2.2, so the
   brightness on screen falls evenly (a photo at t = 0.36 kept 63%).
-- **Clock.** Real frame time (slomo does not stretch it), at most 0.1 s per frame
-  (`TeleportFadeMaxStep`), so a hitch cannot skip it. While the map pauses the game the fade stops
-  and keeps its amount; it goes on when the map closes.
+- **Clock.** Real frame time (slomo does not stretch it). The visible ramp advances at most 0.1 s
+  per frame (`TeleportFadeMaxStep`), so a hitch cannot skip it; the 40 s black limit and the 2 s
+  extra wait count the real time unclamped, so a low frame rate does not stretch them (at
+  `t.MaxFPS 5` the limit fired 40.0 s after the travel by the wall clock; counted in clamped steps
+  it would have taken 80 s). While the map pauses the game the fade stops and keeps its amount,
+  and the black time does not count; it goes on when the map closes.
+- **Input** does nothing from the confirm until the fade-in ends: move, look, jump, sprint, photo
+  mode, shutter, zoom, aperture and autofocus. The handlers return early while the fade runs
+  (`IgnoreInputWhileFading`), so whatever ends the fade (the fade-in finishing, the 40 s limit,
+  a cancel, `ClearTeleportFade` at end play or unpossession) gives the input back; there is no
+  ignore-input counter to balance. Releases still go through (`StopSprint`, `StopJumping`). A key
+  pressed during the fade and still held afterwards (Shift) does not act until pressed again; a
+  held movement key moves the player as soon as the fade ends. The map key still works, for a
+  second teleport or a cancel. Presses ignored are logged (`teleport fade: ignored jump (black)`)
+  and the `done` line counts them.
+- **Closing the map during the fade-out cancels the teleport.** Reopen the map while the screen is
+  fading out (it stops there) and close it without choosing a point (M, Escape, View, B): the
+  player does not travel and the screen fades back in from where it was (`teleport fade: cancelled
+  at 0.34 black (the map closed without a choice: Escape) ...`, `done (cancelled)`). Choosing a
+  point redirects instead. Once the screen is black the player has already travelled, so closing
+  the map then (or during the fade-in) lets the fade go on.
 - **A second teleport** during the fade-out redirects it (only the new point is visited); while
   black, it travels at once and restarts the hold; during the fade-in, it fades out again from
   where it is.
 - **Never stuck black.** The hold ends by its own timeout (30 s, `-SpawnWaitTimeout`), and the
   fade then comes back in. If the player is still held after 40 s black (`TeleportFadeMaxBlack`),
-  it fades in anyway with a warning. End play and unpossession clear the fade at once
-  (`ClearTeleportFade`). Only map teleports fade; the spawn and a fall out of the world do not.
+  it fades in anyway with a warning. The hold's timeout counts game seconds, which run slower than
+  real ones with slomo or with frames longer than the world's frame-time limit, so the 40 s limit
+  can come first even with the default timeout. End play and unpossession clear the fade at once
+  (`ClearTeleportFade`). If the controller's camera manager changes during a fade, the fade is
+  taken off the old one first. Only map teleports fade; the spawn and a fall out of the world do not.
 - **Log lines** (`LogTemp`): `Wilderness: teleport fade: confirmed ...` (with the fade's state when
   a second teleport comes), `... fading in (<why>) after N s black; at <where>, movement M, ground
   under the player (...); nature cells within 50 m loaded, within 300 m ..., within 1500 m ...`
   and `... done ...; out N s, black N s (held for streaming N s, then N s more), in N s; N s from
-  the confirm (real seconds)`. `Wilderness: teleport result ...` now waits until the fade is over.
+  the confirm (real seconds); input ignored: N move / look frames, N presses`. `Wilderness: teleport result ...` now waits until the fade is over.
 
 **Tests** (logs and photos in `Saved/WILD-20/`, git-ignored). Ten teleports in one run, alternating
 between opposite sides of the map (13–17 km each; two forests, two Jackson Lake points, high
@@ -856,6 +885,13 @@ meadow, sagebrush flats):
 | 8 | 2500, -761700 | sagebrush, N | standing 15°, 0.00 m | 0.43 | 0.43 (+0.00) | 1.25 |
 | 9 | 0, 750000 | sagebrush, S | standing 1°, 0.00 m | 0.57 | 0.71 (+0.14) | 1.53 |
 | 10 | 450500, -762000 | Jackson Lake, 5.5 m deep | swimming, eyes 20 cm above, 0.00 m | 0.02 | 0.02 (+0.00) | 0.84 |
+
+After the review fixes (input ignored during the fade, real-time limits, the 300 m query throttled
+and on the nature grid only) the same run (`r2_chain.log`, photos `r2_chain_*.png`) gave the same
+landings (same slopes, 0.00 m off, both lake points swimming with the eyes 20 cm above the water,
+every capsule clear) and held 0.02–1.37 s, black 0.02–1.69 s (0–0.72 s of it after the set-down,
+3 of 10 waited), 0.90–2.60 s from confirm to clear (3.01 s for the first, with its two mid-fade
+photos).
 
 Every capsule was clear and every fade came back in with ground under the player and the cells
 within 50 m and 300 m activated; the cells within 1.5 km were all activated only at the second lake
@@ -899,6 +935,31 @@ Other paths:
   fading out`, back to black in 0.13 s, then the second teleport as usual.
 - **End play while black** (`-TeleportNotLoaded -AutoPhoto -AutoPhotoDelay=10`): the photo at
   10 s is black (every pixel 0) and the quit logs `teleport fade: cleared (end play) while black`.
+- **A timeout from an earlier hold** (review fix): `-MapTeleport=681800,-615700;682800,-615700
+  -SpawnWaitTimeout=0`. The first teleport's hold times out at once (a legitimate `the hold timed
+  out`); the second lands 1 km away where the cells are already loaded. Before the fix it faded in
+  at once with `(the hold timed out)` too (`pre_stale.log`, and with `-TeleportFadeRadius=200000`,
+  `pre_stale_r2000.log`, skipping the 2 s wait). After it: `(cells within 300 m loaded) after 0.00
+  s black`, and with the 2 km radius `(cells within 2000 m still not all loaded after 2.0 s more)
+  after 2.03 s black` (`r2_stale*.log`).
+- **Black limit at a low frame rate** (review fix): the black-limit run with `t.MaxFPS 5`
+  (`r2_blackcap_fps5.log`): `still held after 40.0 s black (real seconds, unpaused; 40.0 s by the
+  wall clock since the travel)`, 200 frames; the ramp took 0.80 s out and 1.20 s in (0.1 s a
+  frame at most).
+- **Input during the fade** (`-MapTeleport=750000,0 -MapInputTest=fade -TeleportFadeRadius=200000`,
+  no `-AutoPhoto`; the 2 km radius keeps the screen black 2 s after the set-down): 10/10, twice
+  (`r2_input_fade.log`). With W and Shift held and the right stick pushed throughout, and Space, P,
+  Enter, A and the right trigger tapped in each of the three phases, the player moved 0.00 cm,
+  turned 0.000°, did not jump, sprint, enter photo mode or take a photo (10 presses logged as
+  ignored); one second after the fade the same held input had walked them 1.7 m and turned them
+  162°, and Space jumped.
+- **Cancel** (`-MapTeleport=750000,0 -MapInputTest=cancel`): 5/5, three times (`r2_input_cancel.log`,
+  `r2_arg_multi_input.log`). M reopened the map at 0.34 black, the fade held there while it was
+  open, Escape closed it, the screen faded back in in 0.17 s and the player was 0.00 cm from where
+  they started 3.7 s later.
+- **Test-hook arguments:** an empty `-MapTeleport=` logs `-MapTeleport= has no points`, `1,,2`
+  logs `1,,2 is not two numbers`; `-MapInputTest` with two points logs an error and runs the
+  first only.
 - `-MapInputTest=mouse` passed (10/10). `-MapInputTest=gamepad` first failed at the stick step
   (cursor 6.0–7.7 km from the target after 30 s, three runs), also with the WILD-19 code rebuilt
   unchanged: the map followed Slate's mouse moves for this Mac's resting pointer (see *Cursor*
@@ -907,12 +968,18 @@ Other paths:
   (54–57 frames of 18–19 ms, and 15 frames of 69 ms), and the steering reached 1.4–1.5 m in
   1.4–2.1 s. With only the fix taken out, the test fails with the cursor held 7.1 km from the
   target, at the resting pointer. Logs: `Saved/WILD-20/final_*.log`, `regress_noguard3.log`.
+  After the review fixes the gamepad test has a 14th check: the stick pushed, then every user's
+  focus cleared before its release, the cursor must stay put (`SWildernessMap::OnFocusLost`
+  forgets the stick). It passed 14/14 twice and `mouse` 10/10 (`r2_gamepad*.log`, `r2_mouse.log`);
+  with the reset in `OnFocusLost` taken out the cursor drifted 2.2 km in 0.8 s and the test failed
+  (`r2_regress_focuslost.log`).
 
 Photos: `chain_r300_01.png` (half-way through the first fade-out), `_02` (half-way through the
 first fade-in), `_03`–`_12` (each teleport just after its fade-in); `timeout30_*.png`;
 `endplay_black_01.png` (black during a hold).
 
 **Not done.** The fade waits only for World Partition cells, not for Nanite or texture streaming.
+The camera-manager switch during a fade (it clears the old one's fade) is not exercised by any test.
 The ten photos just after the fade-in show no blurred or missing trees, but a slower machine could
 still show the near detail sharpening after the fade. Not tested by hand with a real mouse or
 gamepad.

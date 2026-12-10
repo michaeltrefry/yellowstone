@@ -204,6 +204,12 @@ FReply SWildernessMap::OnAnalogValueChanged(const FGeometry& MyGeometry, const F
 	return FReply::Unhandled();
 }
 
+void SWildernessMap::OnFocusLost(const FFocusEvent& InFocusEvent)
+{
+	SLeafWidget::OnFocusLost(InFocusEvent);
+	Stick = FVector2D::ZeroVector;
+}
+
 FReply SWildernessMap::OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 #if !UE_BUILD_SHIPPING

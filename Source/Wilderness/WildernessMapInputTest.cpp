@@ -217,7 +217,7 @@ namespace
 				if (!bGamepad)
 				{
 					DoubleClick(*C, Now);
-					Phase = 11; // straight to the check
+					Phase = 12; // straight to the check
 				}
 				break;
 			case 7:
@@ -302,6 +302,27 @@ namespace
 				const double Moved = FVector2D::Distance(Map->GetCursorWorld(), MarkCursor);
 				Check(Moved <= StoppedCm, FString::Printf(TEXT("the cursor stopped when the stick was released (moved %.2f m in %.1f s)"),
 					Moved / 100.0, Now - MarkTime));
+				// The stick pushed, then the focus taken away before its release arrives (that release would go elsewhere): the
+				// map must forget the stick, not keep moving the cursor once it takes the focus back.
+				Stick(1.0, 0.0);
+				FSlateApplication::Get().ClearAllUserFocus();
+				MarkCursor = Map->GetCursorWorld();
+				MarkTime = Now;
+				UE_LOG(LogTemp, Display, TEXT("Wilderness map input test (gamepad): stick pushed to full tilt, then every user's focus cleared before its release"));
+				break;
+			}
+			case 11:
+			{
+				const TSharedPtr<SWildernessMap> Map = C->GetMapWidget();
+				if (!Map)
+				{
+					Check(false, TEXT("stick: the map closed"));
+					break;
+				}
+				const double Moved = FVector2D::Distance(Map->GetCursorWorld(), MarkCursor);
+				Check(Moved <= StoppedCm && Map->HasAnyUserFocus().IsSet(), FString::Printf(TEXT("the cursor stayed put after the map lost the focus with the stick pushed (moved %.2f m in %.1f s; the map has the focus again: %s)"),
+					Moved / 100.0, Now - MarkTime, Map->HasAnyUserFocus().IsSet() ? TEXT("yes") : TEXT("no")));
+				Stick(0.0, 0.0);
 				UE_LOG(LogTemp, Display, TEXT("Wilderness map input test (gamepad): the map ignored %d mouse moves of this Mac's pointer with a non-zero delta during the stick steps"),
 					Map->GetIgnoredPointerMoves());
 				Map->SetIgnorePointerMotion(false);
@@ -309,14 +330,14 @@ namespace
 				Hold(EKeys::Gamepad_FaceButton_Bottom, Now);
 				break;
 			}
-			case 11:
+			case 12:
 				ExpectMap(*C, false, bGamepad ? TEXT("confirm (Gamepad_FaceButton_Bottom, held)") : TEXT("left click"));
 				Check(C->GetGameplayPresses() == PressesBefore, FString::Printf(TEXT("%s reached the game: %d gameplay presses (jump, shutter, photo mode, map) since the confirm"),
 					bGamepad ? TEXT("no repeat of the held A") : TEXT("the second click of the double-click never"),
 					C->GetGameplayPresses() - PressesBefore));
 				NextAt = Now + ResultSeconds;
 				break;
-			case 12:
+			case 13:
 			{
 				const FVector Loc = C->GetActorLocation();
 				const double Err = FVector2D::Distance(FVector2D(Loc), Target);
@@ -335,20 +356,346 @@ namespace
 			return true;
 		}
 	};
+
+	/** Shared by the fade and cancel tests: input sent later, PASS / FAIL lines, the summary and the quit. */
+	struct FFadeTestBase
+	{
+		TWeakObjectPtr<AWildernessCharacter> Character;
+		FVector2D Target;
+		const TCHAR* Mode = TEXT("");
+		int32 Phase = 0;
+		double NextAt = 0.0;
+		TArray<TPair<double, TFunction<void()>>> Pending;
+		int32 Passed = 0;
+		int32 Failed = 0;
+
+		void Check(bool bOk, const FString& What)
+		{
+			++(bOk ? Passed : Failed);
+			UE_LOG(LogTemp, Display, TEXT("Wilderness map input test (%s): %s %s"), Mode, bOk ? TEXT("PASS") : TEXT("FAIL"), *What);
+		}
+
+		void Log(const FString& What) const
+		{
+			UE_LOG(LogTemp, Display, TEXT("Wilderness map input test (%s): %s"), Mode, *What);
+		}
+
+		void Press(const FKey& Key, double Now)
+		{
+			FMapInputTest::KeyDown(Key, false);
+			Pending.Emplace(Now + KeyHoldSeconds, [Key]() { FMapInputTest::KeyUp(Key); });
+		}
+
+		void RunPending(double Now)
+		{
+			for (int32 i = 0; i < Pending.Num();)
+			{
+				if (Now >= Pending[i].Key)
+				{
+					const TFunction<void()> Send = MoveTemp(Pending[i].Value);
+					Pending.RemoveAt(i);
+					Send();
+				}
+				else
+				{
+					++i;
+				}
+			}
+		}
+
+		/** Open the map, put the cursor on the target and confirm, as -MapTeleport does. */
+		bool Confirm(AWildernessCharacter& C)
+		{
+			C.OpenMap();
+			const TSharedPtr<SWildernessMap> Map = C.GetMapWidget();
+			if (!Map)
+			{
+				Check(false, TEXT("the map did not open"));
+				return false;
+			}
+			Map->SetCursorWorld(Target);
+			Map->Confirm(TEXT("script"));
+			return true;
+		}
+
+		bool Finish()
+		{
+			Log(FString::Printf(TEXT("%d passed, %d failed"), Passed, Failed));
+			FPlatformMisc::RequestExit(false, TEXT("MapInputTest"));
+			return false;
+		}
+	};
+
+	/**
+	 * -MapInputTest=fade: from the confirm until the fade-in ends the player's input does nothing. W and Left Shift are held
+	 * and the right stick pushed (look) throughout; Space, P, Enter, gamepad A and the right trigger are tapped during the
+	 * fade-out, while black after the player is set down, and during the fade-in. After the fade the same held input must
+	 * move and turn the player, and Space must jump (the input does reach the game).
+	 */
+	struct FFadeInputTest : FFadeTestBase
+	{
+		FVector StartLoc = FVector::ZeroVector;
+		FVector SetDownLoc = FVector::ZeroVector;
+		FVector EndLoc = FVector::ZeroVector;
+		double StartYaw = 0.0;
+		double EndYaw = 0.0;
+		int32 PressesBefore = 0;
+		bool bSawBlack = false;
+		bool bSetDown = false;
+		bool bTappedBlack = false;
+		bool bTappedIn = false;
+		double MaxOutCm = 0.0;
+		double MaxAfterCm = 0.0;
+		double MaxUpSpeed = 0.0;
+		double MaxYawDelta = 0.0;
+		double SetDownBlackSeconds = 0.0;
+		double SetDownAt = -1.0;
+		double FadeInAt = -1.0;
+		uint64 FadeFrames = 0;
+
+		static const TArray<FKey>& Taps()
+		{
+			static const TArray<FKey> Keys = {EKeys::SpaceBar, EKeys::P, EKeys::Enter, EKeys::Gamepad_FaceButton_Bottom, EKeys::Gamepad_RightTrigger};
+			return Keys;
+		}
+
+		void TapAll(double Now, const TCHAR* When)
+		{
+			for (const FKey& Key : Taps())
+			{
+				Press(Key, Now);
+			}
+			Log(FString::Printf(TEXT("tapped Space, P, Enter, gamepad A and the right trigger %s"), When));
+		}
+
+		static void LookStick(double X)
+		{
+			FSlateApplication::Get().ProcessAnalogInputEvent(FAnalogInputEvent(EKeys::Gamepad_RightX, FModifierKeysState(), 0, false, 0, 0, float(X)));
+		}
+
+		bool Tick()
+		{
+			AWildernessCharacter* C = Character.Get();
+			if (!C)
+			{
+				return false;
+			}
+			const double Now = FPlatformTime::Seconds();
+			RunPending(Now);
+			const FVector Loc = C->GetActorLocation();
+			const double Yaw = C->GetControlRotation().Yaw;
+			if (Phase == 1)
+			{
+				// Every frame of the fade: keep the look stick pushed and watch the player.
+				LookStick(1.0);
+				++FadeFrames;
+				MaxYawDelta = FMath::Max(MaxYawDelta, double(FMath::Abs(FMath::FindDeltaAngleDegrees(StartYaw, Yaw))));
+				const FString State = C->GetTeleportFadeName();
+				if (State == TEXT("black"))
+				{
+					bSawBlack = true;
+				}
+				if (!bSawBlack)
+				{
+					MaxOutCm = FMath::Max(MaxOutCm, FVector::Dist2D(Loc, StartLoc));
+				}
+				else if (!C->IsAwaitingGround())
+				{
+					if (!bSetDown)
+					{
+						bSetDown = true;
+						SetDownLoc = Loc;
+						SetDownAt = Now;
+					}
+					MaxAfterCm = FMath::Max(MaxAfterCm, FVector::Dist2D(Loc, SetDownLoc));
+					MaxUpSpeed = FMath::Max(MaxUpSpeed, C->GetVelocity().Z);
+					if (State == TEXT("black") && !bTappedBlack)
+					{
+						bTappedBlack = true;
+						TapAll(Now, TEXT("while black, the player set down"));
+					}
+				}
+				if (State == TEXT("fading in") && !bTappedIn)
+				{
+					bTappedIn = true;
+					FadeInAt = Now;
+					TapAll(Now, TEXT("during the fade-in"));
+				}
+				if (C->IsTeleportFading())
+				{
+					return true;
+				}
+				// The fade is over.
+				Check(bSawBlack && bSetDown && bTappedBlack && bTappedIn, FString::Printf(TEXT("the fade went black, set the player down and faded in (%llu frames; set down %.2f s and fade-in started %.2f s before the end); taps sent while black %s, during the fade-in %s"),
+					FadeFrames, SetDownAt >= 0.0 ? Now - SetDownAt : -1.0, FadeInAt >= 0.0 ? Now - FadeInAt : -1.0,
+					bTappedBlack ? TEXT("yes") : TEXT("NO"), bTappedIn ? TEXT("yes") : TEXT("NO")));
+				Check(MaxOutCm <= 1.0, FString::Printf(TEXT("fading out with W and Shift held: the player moved %.2f cm"), MaxOutCm));
+				Check(MaxAfterCm <= 1.0, FString::Printf(TEXT("from being set down to the end of the fade-in with W and Shift held: the player moved %.2f cm sideways"), MaxAfterCm));
+				Check(MaxUpSpeed <= 1.0, FString::Printf(TEXT("no jump after being set down (highest upward speed %.1f cm/s)"), MaxUpSpeed));
+				Check(MaxYawDelta <= 0.01, FString::Printf(TEXT("with the look stick pushed the view turned %.3f deg during the fade"), MaxYawDelta));
+				Check(C->GetGameplayPresses() == PressesBefore && !C->IsPhotoMode(), FString::Printf(TEXT("no tap reached the game: %d gameplay presses, photo mode %s"),
+					C->GetGameplayPresses() - PressesBefore, C->IsPhotoMode() ? TEXT("ON") : TEXT("off")));
+				const float Speed = C->GetCharacterMovement()->MaxWalkSpeed;
+				Check(FMath::IsNearlyEqual(Speed, 300.f), FString::Printf(TEXT("Shift pressed during the fade did not sprint (max walk speed %.0f cm/s)"), Speed));
+				EndLoc = Loc;
+				EndYaw = Yaw;
+				NextAt = Now + 1.0;
+				Phase = 2;
+				return true;
+			}
+			if (Phase == 2)
+			{
+				LookStick(1.0);
+			}
+			if (Now < NextAt)
+			{
+				return true;
+			}
+			switch (Phase)
+			{
+			case 0:
+			{
+				StartLoc = Loc;
+				StartYaw = Yaw;
+				PressesBefore = C->GetGameplayPresses();
+				if (!Confirm(*C))
+				{
+					return Finish();
+				}
+				Check(C->IsTeleportFading(), FString::Printf(TEXT("the confirm started the fade (%s)"), C->GetTeleportFadeName()));
+				FMapInputTest::KeyDown(EKeys::W, false);
+				FMapInputTest::KeyDown(EKeys::LeftShift, false);
+				LookStick(1.0);
+				Log(TEXT("holding W and Left Shift, right stick pushed right"));
+				TapAll(Now, TEXT("right after the confirm (fading out)"));
+				Phase = 1;
+				return true;
+			}
+			case 2:
+			{
+				const double Moved = FVector::Dist2D(Loc, EndLoc);
+				const double Turned = FMath::Abs(FMath::FindDeltaAngleDegrees(EndYaw, Yaw));
+				Check(Moved >= 100.0 && Turned >= 1.0, FString::Printf(TEXT("after the fade the same held input walked the player %.2f m and turned the view %.1f deg in 1 s (it does reach the game)"),
+					Moved / 100.0, Turned));
+				FMapInputTest::KeyUp(EKeys::W);
+				FMapInputTest::KeyUp(EKeys::LeftShift);
+				LookStick(0.0);
+				PressesBefore = C->GetGameplayPresses();
+				Press(EKeys::SpaceBar, Now);
+				NextAt = Now + StepSeconds;
+				Phase = 3;
+				return true;
+			}
+			case 3:
+				Check(C->GetGameplayPresses() == PressesBefore + 1, FString::Printf(TEXT("Space after the fade reached the game (%d gameplay press)"),
+					C->GetGameplayPresses() - PressesBefore));
+				return Finish();
+			default:
+				return Finish();
+			}
+		}
+	};
+
+	/**
+	 * -MapInputTest=cancel: confirm a point, reopen the map with M during the fade-out (the fade stops while it is open)
+	 * and close it with Escape without choosing: the teleport is cancelled, the screen fades back in and the player stays.
+	 */
+	struct FCancelTest : FFadeTestBase
+	{
+		FVector StartLoc = FVector::ZeroVector;
+		float Alpha = 0.f;
+		double ClosedAt = 0.0;
+
+		bool Tick()
+		{
+			AWildernessCharacter* C = Character.Get();
+			if (!C)
+			{
+				return false;
+			}
+			const double Now = FPlatformTime::Seconds();
+			RunPending(Now);
+			if (Now < NextAt)
+			{
+				return true;
+			}
+			NextAt = Now + StepSeconds;
+			const FVector Loc = C->GetActorLocation();
+			switch (Phase++)
+			{
+			case 0:
+				StartLoc = Loc;
+				if (!Confirm(*C))
+				{
+					return Finish();
+				}
+				NextAt = Now + 0.1;
+				break;
+			case 1:
+				Alpha = C->GetTeleportFadeAlpha();
+				Check(FString(C->GetTeleportFadeName()) == TEXT("fading out") && Alpha > 0.f && Alpha < 1.f,
+					FString::Printf(TEXT("0.1 s after the confirm the fade is %s at %.2f black; pressing M"), C->GetTeleportFadeName(), Alpha));
+				Press(EKeys::M, Now);
+				break;
+			case 2:
+				Alpha = C->GetTeleportFadeAlpha();
+				Check(C->IsMapOpen() && C->GetWorld()->IsPaused(), FString::Printf(TEXT("M reopened the map during the fade-out (map %s, game %s; fade %s at %.2f black)"),
+					C->IsMapOpen() ? TEXT("open") : TEXT("closed"), C->GetWorld()->IsPaused() ? TEXT("paused") : TEXT("running"), C->GetTeleportFadeName(), Alpha));
+				break;
+			case 3:
+				Check(FString(C->GetTeleportFadeName()) == TEXT("fading out") && C->GetTeleportFadeAlpha() == Alpha,
+					FString::Printf(TEXT("while the map is open the fade holds (%s at %.2f black, %.2f a step before)"), C->GetTeleportFadeName(), C->GetTeleportFadeAlpha(), Alpha));
+				Press(EKeys::Escape, Now);
+				ClosedAt = Now;
+				break;
+			case 4:
+				Check(!C->IsMapOpen() && FString(C->GetTeleportFadeName()) != TEXT("black") && FString(C->GetTeleportFadeName()) != TEXT("fading out"),
+					FString::Printf(TEXT("Escape closed the map without a choice: map %s, fade %s at %.2f black"),
+						C->IsMapOpen() ? TEXT("open") : TEXT("closed"), C->GetTeleportFadeName(), C->GetTeleportFadeAlpha()));
+				NextAt = Now + 3.0; // longer than a teleport's result delay
+				break;
+			case 5:
+				Check(!C->IsTeleportFading() && FVector::Dist2D(Loc, StartLoc) <= 1.0, FString::Printf(TEXT("cancelled: %.1f s after the close the fade is %s and the player is %.2f cm from where they were (target %.0f m away)"),
+					Now - ClosedAt, C->GetTeleportFadeName(), FVector::Dist2D(Loc, StartLoc), FVector2D::Distance(FVector2D(StartLoc), Target) / 100.0));
+				return Finish();
+			default:
+				return Finish();
+			}
+			return true;
+		}
+	};
 }
 
 void WildernessRunMapInputTest(AWildernessCharacter* Character, const FString& Mode, const FVector2D& TargetXY)
 {
-	if (!Character || !FSlateApplication::IsInitialized() || (Mode != TEXT("mouse") && Mode != TEXT("gamepad")))
+	if (!Character || !FSlateApplication::IsInitialized() ||
+		(Mode != TEXT("mouse") && Mode != TEXT("gamepad") && Mode != TEXT("fade") && Mode != TEXT("cancel")))
 	{
-		UE_LOG(LogTemp, Error, TEXT("Wilderness map input test: cannot run (mode '%s'; expected mouse or gamepad)"), *Mode);
+		UE_LOG(LogTemp, Error, TEXT("Wilderness map input test: cannot run (mode '%s'; expected mouse, gamepad, fade or cancel)"), *Mode);
+		return;
+	}
+	UE_LOG(LogTemp, Display, TEXT("Wilderness map input test (%s): start, target X=%.0f Y=%.0f"), *Mode, TargetXY.X, TargetXY.Y);
+	auto StartFadeTest = [Character, TargetXY](auto Test, const TCHAR* Name)
+	{
+		Test->Character = Character;
+		Test->Target = TargetXY;
+		Test->Mode = Name;
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Test](float) { return Test->Tick(); }));
+	};
+	if (Mode == TEXT("fade"))
+	{
+		StartFadeTest(MakeShared<FFadeInputTest>(), TEXT("fade"));
+		return;
+	}
+	if (Mode == TEXT("cancel"))
+	{
+		StartFadeTest(MakeShared<FCancelTest>(), TEXT("cancel"));
 		return;
 	}
 	TSharedRef<FMapInputTest> Test = MakeShared<FMapInputTest>();
 	Test->Character = Character;
 	Test->bGamepad = Mode == TEXT("gamepad");
 	Test->Target = TargetXY;
-	UE_LOG(LogTemp, Display, TEXT("Wilderness map input test (%s): start, target X=%.0f Y=%.0f"), *Mode, TargetXY.X, TargetXY.Y);
 	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Test](float) { return Test->Tick(); }));
 }
 

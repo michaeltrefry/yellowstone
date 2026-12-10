@@ -17,6 +17,7 @@ GRID_SIZE_COMPONENTS = 4  # streaming proxy = 4x4 components ~ 1.27 km
 PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 GENERATED = os.path.join(PROJECT, "SourceData", "generated")
 sys.path.insert(0, os.path.join(PROJECT, "Tools"))
+import build_cloud_shadows  # noqa: E402
 import build_ground  # noqa: E402
 import build_nature  # noqa: E402
 import streaming  # noqa: E402
@@ -113,6 +114,8 @@ def main():
     verify_heights(landscape, meta)
 
     build_sky()
+    # The moving cloud shadows' materials (WILD-16); the game applies them to the sun.
+    build_cloud_shadows.build()
     wilderness_plugin_water.build_lakes(meta)
     place_player_start(meta)
     build_nature.build(landscape, meshes=nature_meshes)

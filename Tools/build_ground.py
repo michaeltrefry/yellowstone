@@ -25,6 +25,10 @@ What it makes (all in /Game/Terrain, the project's own folder):
   in a fresh clone: no ground cover then). Unreal grows them at run time around the
   camera from the material's grass output (ground_cover.png, thinned on rock, snow and
   steep ground); they never collide and stop drawing at a short distance (GRASS_KINDS).
+- Close-up relief (WILD-17): a second HLSL node (RELIEF_HLSL) drives the material's
+  displacement from the same layer blend's texture heights; enable_nanite() turns on
+  Nanite for the landscape, which the displacement needs. It fades out between
+  RELIEF_FADE_M metres; r.Nanite.Tessellation 0 turns it off at run time.
 
 The Granite Formations kit has material functions for this (MF_LS_HeightBlend2,
 MF_Landscape_TextureBombing, MF_LS_SlopeSurface, triplanar sampling). The material does
@@ -34,6 +38,7 @@ implements the same techniques itself.
 """
 
 import json
+import math
 import os
 import sys
 
@@ -57,6 +62,10 @@ with open(os.path.join(PROJECT, "SourceData", "generated", "teton_vegetation.jso
     _GRID = json.load(_f)["grid"]
 GROUND_ORIGIN_CM = tuple(float(v) for v in _GRID["origin_cm"])
 GROUND_SIZE_CM = GROUND_TEXELS * _GRID["cell_m"] * 100.0
+# The landscape's Z scale. Nanite displaces along the mesh's own (unscaled) normal, so the
+# landscape's scale multiplies the displacement: on flat ground by exactly this.
+with open(os.path.join(PROJECT, "SourceData", "generated", "teton_terrain.json"), encoding="utf-8") as _f:
+    LANDSCAPE_SCALE_Z = float(json.load(_f)["scale"][2])
 
 LAYERS = ("grass", "dirt", "rock", "snow")
 # Near tile size (m) of each layer's textures; FAR_TILE_SCALE times that past NEAR_END_M.
@@ -78,6 +87,27 @@ ROCK_NORMAL = 1.6
 # grass, dirt and rock texture's average colour to the old plain colour of that ground
 # (sage, soil, granite), keeping the texture's detail: texture * old colour / its mean.
 COLOUR_MATCH = 1.0
+
+# Close-up relief (WILD-17). The landscape renders through Nanite, built from landscape LOD
+# NANITE_LOD, and Nanite tessellation raises each layer's texture height out of the surface,
+# up to RELIEF_CM centimetres, fading to nothing between RELIEF_FADE_M metres from the
+# camera. r.Nanite.Tessellation 0 turns it off at run time. LOD 1 (a vertex every 5 m) and
+# not 0 (2.5 m): the elevation data has 10 m cells, and on the test map LOD 0 made the
+# landscape packages about twice as large as LOD 1 (an estimated 2.6 GB more for the Tetons
+# map; LOD 1 added 0.7 GB).
+NANITE_LOD = 1
+RELIEF_CM = {"grass": 3.0, "dirt": 5.0, "rock": 8.0, "snow": 2.0}
+# Each layer's texture height is smoothed to features at least this wide (cm). The rock
+# texture's fine grain rose as a fur of texel-sized spikes; at 3 cm it rises in rounded
+# ridges. The soil's cracks are narrow and need the fine mips to show as grooves.
+RELIEF_SMOOTH_CM = {"grass": 1.0, "dirt": 1.0, "rock": 3.0, "snow": 2.0}
+RELIEF_FADE_M = (30.0, 50.0)
+# Past these view depths (m) Nanite fades the displacement itself and, past the second,
+# draws the ground without tessellating it at all, which is what makes the relief cheap far
+# out. Nanite measures this in pixels of the largest displacement, so the depths hold at
+# 1920 x 1080 and a 90 degree field of view and scale with the view's resolution (at
+# 1280 x 720, two thirds); they sit well past RELIEF_FADE_M so they never cut the relief.
+RELIEF_TESS_END_M = (80.0, 100.0)
 
 # Landscape grass. density: instances per 100 m2 where the kind's cover map is 1, shared
 # by its meshes; height_m: plant height range (each mesh is scaled to it from its bounds;
@@ -311,7 +341,26 @@ float steep = saturate((slope - 0.30 + (mid - 0.5) * 0.15) / 0.12);
 float alpine = saturate((elev - treeline) / 220.0);
 """
 
-GROUND_HLSL = COMMON_HLSL + r"""
+# Layer weights from slope, height, the class map (cls) and noise, shared by the ground and
+# the relief nodes.
+WEIGHTS_HLSL = r"""
+// Layer weights: x grass, y dirt, z rock, w snow.
+float snowH = saturate((elev - snowLine) / 140.0);
+float snowFlat = saturate((flatness - 0.50 + (mid - 0.5) * 0.2) / 0.15);
+float snow = max(snowH, cls.g * saturate((elev - 2600.0) / 300.0)) * snowFlat;
+float rock = saturate(max(max(steep, alpine * 0.75), cls.r * (0.45 + 0.55 * mid)));
+// Soil shows through in small patches (8 m noise), more where the class map is drier.
+float patchy = f.fbm(P.xy / 8.0, 3);
+float grassy = saturate(cls.b + (patchy - 0.5) * 0.6 + (mid - 0.5) * 0.2 - cls.a);
+float4 w;
+w.z = rock * (1.0 - snow);
+w.w = snow;
+w.x = (1.0 - rock) * (1.0 - snow) * grassy;
+w.y = (1.0 - rock) * (1.0 - snow) * (1.0 - grassy);
+"""
+
+# Stochastic tiling, shared by the ground and the relief (displacement) nodes.
+TILING_HLSL = r"""
 struct G
 {
     float3 unpackN(float4 s)
@@ -359,7 +408,9 @@ struct G
     }
 };
 G g;
+"""
 
+GROUND_HLSL = COMMON_HLSL + TILING_HLSL + r"""
 float dist = length(CamPos - WorldPos) / 100.0;
 float nearMix = saturate((NearEnd - dist) / NearFade);
 // Texture coordinates from the world position wrapped to WrapM (a whole number of every
@@ -379,20 +430,7 @@ float4 cls = Layers.SampleGrad(LayersSampler, guv, dPx * 100.0 / GroundSize, dPy
 // Forest share of the cell (cover map alpha): needle-and-duff soil under the trees.
 float forest = Cover.SampleGrad(CoverSampler, guv, dPx * 100.0 / GroundSize, dPy * 100.0 / GroundSize).a;
 
-// Layer weights: x grass, y dirt, z rock, w snow.
-float snowH = saturate((elev - snowLine) / 140.0);
-float snowFlat = saturate((flatness - 0.50 + (mid - 0.5) * 0.2) / 0.15);
-float snow = max(snowH, cls.g * saturate((elev - 2600.0) / 300.0)) * snowFlat;
-float rock = saturate(max(max(steep, alpine * 0.75), cls.r * (0.45 + 0.55 * mid)));
-// Soil shows through in small patches (8 m noise), more where the class map is drier.
-float patchy = f.fbm(P.xy / 8.0, 3);
-float grassy = saturate(cls.b + (patchy - 0.5) * 0.6 + (mid - 0.5) * 0.2 - cls.a);
-float4 w;
-w.z = rock * (1.0 - snow);
-w.w = snow;
-w.x = (1.0 - rock) * (1.0 - snow) * grassy;
-w.y = (1.0 - rock) * (1.0 - snow) * (1.0 - grassy);
-
+""" + WEIGHTS_HLSL + r"""
 // The colours before WILD-5: the fallback for any layer without textures.
 float green = saturate((mid - 0.45) / 0.2) * saturate((2350.0 - elev) / 300.0 + 0.6);
 float3 sage = float3(0.16, 0.17, 0.11);
@@ -613,6 +651,99 @@ float patch = saturate(0.35 + f.fbm(P.xy / 15.0, 3));
 return float3(cov.r * bare * patch, cov.g * bare * patch * patch, cov.b * bare * (1.0 - steep));
 """
 
+# Close-up relief (WILD-17): the Displacement output, evaluated by Nanite tessellation at
+# each new vertex. The same layer weights, stochastic taps and height blend as the ground
+# node, so the stones that rise are the stones the colour shows. 0..1 of the material's
+# displacement magnitude, outward only (centre 0); 0 past FadeEnd metres.
+RELIEF_HLSL = COMMON_HLSL + TILING_HLSL + r"""
+// Distance to the player's camera. Not CameraPositionWS: Nanite evaluates this node for every
+// view it rasterises, and in a shadow view that is the shadow's own origin, so the shadows
+// would be displaced by a different amount (bands of false self-shadow). The primary view
+// is the player's camera in every pass.
+float dist = length(DFDemote(GetPrimaryView().WorldCameraOrigin) - WorldPos) / 100.0;
+float fade = saturate((FadeEnd - dist) / max(FadeEnd - FadeStart, 0.01));
+if (fade <= 0.0)
+    return 0.0;
+float3 Pt = WSFmodDemote(GetWorldPosition(Parameters), (float3)(WrapM * 100.0)) / 100.0;
+Pt.z = P.z;
+float4 cls = Layers.SampleLevel(LayersSampler, guv, 0);
+""" + WEIGHTS_HLSL + r"""
+float4 has;
+has.x = step(0.004, dot(GrassBC.SampleLevel(GrassBCSampler, float2(0.5, 0.5), 14).rgb, 1.0));
+has.y = step(0.004, dot(DirtBC.SampleLevel(DirtBCSampler, float2(0.5, 0.5), 14).rgb, 1.0));
+has.z = step(0.004, dot(RockBC.SampleLevel(RockBCSampler, float2(0.5, 0.5), 14).rgb, 1.0));
+has.w = step(0.004, dot(SnowBC.SampleLevel(SnowBCSampler, float2(0.5, 0.5), 14).rgb, 1.0));
+float tiles[4] = { TileGrass, TileDirt, TileRock, TileSnow };
+float amp[4] = { AmpGrass, AmpDirt, AmpRock, AmpSnow };
+float triW = saturate((slope - 0.25) / 0.2);
+float3 tw = pow(abs(Ng), 4.0);
+tw /= dot(tw, 1.0);
+// No derivatives here: pick the mip whose texels are about as far apart as the
+// tessellated vertices (r.Nanite.DicingRate, 2 pixels: about 0.002 x distance at 1080p),
+// and never finer than the layer's smoothing.
+float smoothCm[4] = { SmoothGrass, SmoothDirt, SmoothRock, SmoothSnow };
+float4 h = 0.5;
+[unroll]
+for (int i = 0; i < 4; i++)
+{
+    if (w[i] < 0.002 || has[i] < 0.5)
+        continue;
+    float tile = tiles[i];
+    float texW, texH, mips;
+    if (i == 0) GrassORM.GetDimensions(0, texW, texH, mips);
+    else if (i == 1) DirtORM.GetDimensions(0, texW, texH, mips);
+    else if (i == 2) RockORM.GetDimensions(0, texW, texH, mips);
+    else SnowORM.GetDimensions(0, texW, texH, mips);
+    float vertM = max(dist * 0.002, smoothCm[i] / 100.0);
+    float hn = 0.5;
+    bool tri3 = (i == 2) && triW > 0.0;
+    if (!tri3 || triW < 1.0)
+    {
+        float lod = log2(max(vertM * texW / tile, 1.0));
+        float2 uv = Pt.xy / tile;
+        float2 o0, o1, o2; float3 bw;
+        g.tri(P.xy / tile, o0, o1, o2, bw);
+        float3 a;
+        if (i == 0) a = float3(GrassORM.SampleLevel(GrassORMSampler, uv + o0, lod).a, GrassORM.SampleLevel(GrassORMSampler, uv + o1, lod).a, GrassORM.SampleLevel(GrassORMSampler, uv + o2, lod).a);
+        else if (i == 1) a = float3(DirtORM.SampleLevel(DirtORMSampler, uv + o0, lod).a, DirtORM.SampleLevel(DirtORMSampler, uv + o1, lod).a, DirtORM.SampleLevel(DirtORMSampler, uv + o2, lod).a);
+        else if (i == 2) a = float3(RockORM.SampleLevel(RockORMSampler, uv + o0, lod).a, RockORM.SampleLevel(RockORMSampler, uv + o1, lod).a, RockORM.SampleLevel(RockORMSampler, uv + o2, lod).a);
+        else a = float3(SnowORM.SampleLevel(SnowORMSampler, uv + o0, lod).a, SnowORM.SampleLevel(SnowORMSampler, uv + o1, lod).a, SnowORM.SampleLevel(SnowORMSampler, uv + o2, lod).a);
+        hn = dot(a, g.tapWeights(a, bw, uv, o0, o1, o2));
+    }
+    if (tri3)
+    {
+        // Rock seen from the side: the triplanar projections, as in the ground node.
+        float lod = log2(max(vertM * texW / TriTile, 1.0));
+        float ht = 0.0;
+        [unroll]
+        for (int c = 0; c < 3; c++)
+        {
+            float wc = c == 0 ? tw.x : (c == 1 ? tw.y : tw.z);
+            float2 uv = (c == 0 ? Pt.yz : (c == 1 ? Pt.xz : Pt.xy)) / TriTile;
+            ht += RockORM.SampleLevel(RockORMSampler, uv, lod).a * wc;
+        }
+        hn = lerp(hn, ht, triW);
+    }
+    h[i] = hn;
+}
+// The ground node's height blend: where layers meet, the higher texture wins.
+float4 hb = h + w * 2.0;
+hb = lerp(-10.0, hb, step(0.002, w));
+float top = max(max(hb.x, hb.y), max(hb.z, hb.w)) - BlendDepth * (1.0 + min(dist / 60.0, 5.0));
+float4 b = max(hb - top, 0.0);
+b /= max(dot(b, 1.0), 1e-4);
+float4 hAmp = h * float4(amp[0], amp[1], amp[2], amp[3]) * has;
+return dot(b, hAmp) * fade;
+"""
+
+
+def relief_pixels(relief_cm, depth_m, view_height=1080, fov_deg=90.0, max_pixels_per_edge=4.0):
+    """The size Nanite gives relief_cm of displacement at depth_m, for the material's
+    displacement fade: pixels at that depth over r.Nanite.MaxPixelsPerEdge
+    (Config/DefaultEngine.ini), as Nanite's LOD scale counts them."""
+    pixels_per_cm_at_1cm = 0.5 * view_height * (16.0 / 9.0) / math.tan(math.radians(fov_deg) / 2.0)
+    return relief_cm * pixels_per_cm_at_1cm / max_pixels_per_edge / (depth_m * 100.0)
+
 
 def texture_param(mat, name, tex, sampler_type, x, y, shared_wrap=True):
     e = mel.create_material_expression(mat, unreal.MaterialExpressionTextureObjectParameter, x, y)
@@ -746,6 +877,40 @@ def build_material(ref_elev_m, ground_maps, grass_types):
     for i, kind in enumerate(GRASS_KINDS):
         mel.connect_material_expressions(mask(mat, cover, "", "rgb"[i], -500, 900 + 120 * i), "", out, kind)
 
+    # Relief (WILD-17): Nanite tessellation displaced by the layers' texture heights.
+    relief_max = max(RELIEF_CM.values())
+    sources["FadeStart"] = scalar_param(mat, "ReliefFadeStartM", RELIEF_FADE_M[0], -1800, 1000)
+    sources["FadeEnd"] = scalar_param(mat, "ReliefFadeEndM", RELIEF_FADE_M[1], -1800, 1100)
+    y = 1200
+    for layer in LAYERS:
+        cap = layer.capitalize()
+        # Each layer's relief as a share of the material's displacement magnitude.
+        sources[f"Amp{cap}"] = scalar_param(mat, f"{cap}Relief", RELIEF_CM[layer] / relief_max, -1800, y)
+        sources[f"Smooth{cap}"] = scalar_param(mat, f"{cap}ReliefSmoothCm", RELIEF_SMOOTH_CM[layer], -2000, y)
+        y += 100
+    relief_inputs = ["WorldPos", "N", "RefElev", "GroundOriginX", "GroundOriginY", "GroundSize", "Layers",
+                     "WrapM", "TriTile", "BlendDepth", "FadeStart", "FadeEnd"]
+    for layer in LAYERS:
+        cap = layer.capitalize()
+        relief_inputs += [f"Tile{cap}", f"{cap}BC", f"{cap}ORM", f"Amp{cap}", f"Smooth{cap}"]
+    relief = custom_node(mat, "TetonRelief", RELIEF_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT1, relief_inputs,
+                         [], -900, 1300)
+    for name in relief_inputs:
+        mel.connect_material_expressions(sources[name], "", relief, name)
+    if not unreal.WildernessBuildLibrary.connect_material_displacement(relief, ""):
+        raise RuntimeError("could not connect the relief node to Displacement")
+    mat.set_editor_property("enable_tessellation", True)
+    # Centre 0: the texture heights only raise the ground, so where the relief fades out
+    # (and on clusters Nanite draws without tessellation) the surface is exactly the terrain.
+    # The magnitude is in the landscape mesh's units: divided by its Z scale, flat ground
+    # rises by up to relief_max cm (see LANDSCAPE_SCALE_Z).
+    mat.set_editor_property("displacement_scaling",
+                            unreal.DisplacementScaling(magnitude=relief_max / LANDSCAPE_SCALE_Z, center=0.0))
+    mat.set_editor_property("enable_displacement_fade", True)
+    mat.set_editor_property("displacement_fade_range", unreal.DisplacementFadeRange(
+        start_size_pixels=relief_pixels(relief_max, RELIEF_TESS_END_M[0]),
+        end_size_pixels=relief_pixels(relief_max, RELIEF_TESS_END_M[1])))
+
     mel.recompile_material(mat)
     stats = mel.get_statistics(mat)
     log(f"{MATERIAL_NAME}: {stats.num_pixel_shader_instructions} pixel shader instructions, "
@@ -787,6 +952,17 @@ def assign(material):
         ls.set_editor_property("landscape_material", material)
     proxies = [a for a in sub.get_all_level_actors() if isinstance(a, unreal.LandscapeProxy)]
     log(f"landscape material {material.get_name()} on {len(landscapes)} landscape(s), {len(proxies)} proxies")
+    for ls in landscapes:
+        enable_nanite(ls)
+
+
+def enable_nanite(landscape):
+    """Render the landscape through Nanite (the relief needs Nanite tessellation) and build
+    its Nanite meshes now, from landscape LOD NANITE_LOD."""
+    built = unreal.WildernessBuildLibrary.set_landscape_nanite(landscape, True, NANITE_LOD)
+    if built <= 0:
+        raise RuntimeError(f"no Nanite mesh built for {landscape.get_actor_label()}")
+    log(f"Nanite on {landscape.get_actor_label()} (LOD {NANITE_LOD}): {built} proxies built")
 
 
 def build(ref_elev_m, assign_to_map=True):

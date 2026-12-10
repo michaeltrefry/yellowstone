@@ -20,6 +20,8 @@ with hardware ray tracing, Lumen and Nanite (see *Mac notes*).
   textured layers, grass, dirt, rock and snow, by slope, height, the vegetation class map
   and noise, and grows landscape grass: grass, wildflowers and sagebrush. Without the Fab
   textures it falls back to the earlier plain colours. See *Textured ground and grass*.
+- **Ground relief (WILD-17).** Within 50 m of the camera the ground rises in real 3D
+  relief (Nanite tessellation on a Nanite landscape). See *Close-up ground relief*.
 - **Sky.** Sun from the east (morning light on the Tetons' east face), Sky
   Atmosphere, volumetric clouds, real-time sky light, height fog with volumetric
   fog, and an unbound post-process volume. The clouds cast moving shadows on the
@@ -88,7 +90,7 @@ Useful views:
 | Path | What |
 | --- | --- |
 | `Source/Wilderness/` | Runtime: character, movement/swimming, lake actor, game mode, cloud shadows (`UWildernessCloudShadows`). Headers at the module root (exported via `PublicIncludePaths`). |
-| `Source/WildernessEditor/` | `UWildernessBuildLibrary`, called from Python as `unreal.WildernessBuildLibrary`. It covers landscape import from .r16, streaming toggle and streaming grid with HLOD setup, height sampling, mesh lake surfaces, and Water-plugin lakes and their waves. |
+| `Source/WildernessEditor/` | `UWildernessBuildLibrary`, called from Python as `unreal.WildernessBuildLibrary`. It covers landscape import from .r16, streaming toggle and streaming grid with HLOD setup, height sampling, mesh lake surfaces, Water-plugin lakes and their waves, Nanite on the landscape (`SetLandscapeNanite`) and the material Displacement input (`ConnectMaterialDisplacement`). |
 | `Tools/prepare_terrain.py` | DEM GeoTIFF → `SourceData/generated/` (heightmap .r16, `teton_terrain.json` with landmarks and lake outlines, preview PNG). Finds lakes as hydro-flattened areas and carves their beds. |
 | `Tools/prepare_vegetation.py` | LANDFIRE 2025 vegetation type map (30 m) → `SourceData/generated/teton_vegetation.png` (class map on the landscape grid, 10 m cells), `teton_vegetation.json` (legend, grid mapping, EVT → class table, lake check) and two preview PNGs. Fetches its two source files on the first run. See *Vegetation map*. |
 | `Tools/make_test_heightmap.py` | 1/8-scale heightmap for quick tests. |
@@ -103,7 +105,7 @@ Useful views:
 | `Tools/nature_assets.json` + `nature_assets.py` | The Fab asset table: which model each kind of plant, rock and ground surface uses (see [FAB_ASSETS.md](FAB_ASSETS.md) for what is in use and what to add). Placement scripts take paths only from here. `Tools/check_nature_assets.py` (editor script) logs which kinds this checkout has; `build_tetons.py` logs the same at the start. Tests: `python3 Tools/test_nature_assets.py`. |
 | `Tools/nature_placement.py` | Where every tree and rock goes (plain Python, numpy + Pillow) → `Saved/Nature/placement.bin`; `--check-lakes` counts built instances inside lake outlines. Tests: `python3 Tools/test_nature_placement.py`. See *Forests and rocks*. |
 | `Tools/ground_cover.py` | The ground maps (plain Python, numpy + Pillow) → `Saved/Ground/`: what the ground is made of and how dense each kind of grass grows, from the class map and the lake outlines; `--snow` prepares the Windswept Snow textures; `--check-lakes` tests a game run's grass against the lake outlines. Tests: `python3 Tools/test_ground_cover.py`. See *Textured ground and grass*. |
-| `Tools/build_ground.py` + `build_ground.sh` | The terrain material, its instance, the ground maps' textures and the landscape grass types (called by `build_tetons.py`; the .sh rebuilds only the ground of a saved map, about 4 min for the Tetons, 1 min for the test map). |
+| `Tools/build_ground.py` + `build_ground.sh` | The terrain material (with the close-up relief), its instance, the ground maps' textures, the landscape grass types and Nanite on the landscape (called by `build_tetons.py`; the .sh rebuilds only the ground of a saved map, about 4 min for the Tetons, 6 min when it also builds the landscape's Nanite meshes, 1 min for the test map). |
 | `Tools/build_nature.py` + `build_nature.sh` | Builds the forests and rocks into the open map from `placement.bin` (called by `build_tetons.py`; the .sh rebuilds only the nature of the saved map, about 3 min). |
 | `Tools/build_cloud_shadows.py` + `build_cloud_shadows.sh` | The two cloud-shadow materials, `/Game/Terrain/M_CloudShadowMap` and `M_CloudShadowLight` (called by `build_tetons.py`; the .sh rebuilds only them, about 35 s). See *Cloud shadows*. |
 | `Tools/check_nature.py` + `check_nature.sh` | Read-only check of the saved map's forests and rocks: counts, collision test, lake count. |
@@ -520,6 +522,88 @@ the clouds and the shadows all run 10 times faster.
 - One texel is 78 m; the shadows are soft and have no sharp cloud edges.
 - Between 16 and 20 km from the camera's sun ray, the shadows fade out.
 - Game worlds only: the editor viewport shows no cloud shadows.
+
+## Close-up ground relief (WILD-17)
+
+Near the camera the ground has real 3D relief: the rock texture's ridges and the soil's
+cracks rise out of the surface with their own silhouettes and shadows. It fades out
+between 30 and 50 m from the camera; past 50 m the ground is the plain terrain.
+
+**How it works.**
+
+1. The landscape renders through Nanite (`bEnableNanite`, built from landscape LOD 1, a
+   vertex every 5 m). `build_ground.enable_nanite()` turns it on and builds the Nanite
+   meshes through `UWildernessBuildLibrary::SetLandscapeNanite`; `build_ground.py` and
+   `build_tetons.py` both call it. Nanite displacement works only on Nanite meshes.
+2. `M_TetonTerrain` has tessellation on and a second HLSL node, `TetonRelief`
+   (`RELIEF_HLSL`), wired to the Displacement input through
+   `UWildernessBuildLibrary::ConnectMaterialDisplacement`. The node repeats the ground
+   node's layer blend (same weights, stochastic tiling, triplanar rock and height blend)
+   on the four layers' texture heights (the ORM alpha), scales each layer by
+   `RELIEF_CM` (grass 3, dirt 5, rock 8, snow 2 cm) and multiplies by the 30–50 m fade.
+   It samples a mip no finer than `RELIEF_SMOOTH_CM` (rock 3 cm, the soil 1 cm), so the
+   rock rises in rounded ridges instead of a fur of texel-sized spikes.
+3. Displacement centre 0: the ground only rises, so where the relief is 0 the surface is
+   exactly the terrain. A layer without its Fab textures has no relief (a fresh clone is
+   flat).
+4. Past about 80–100 m of view depth (at 1920 x 1080) Nanite stops tessellating the ground
+   (`RELIEF_TESS_END_M`, the material's displacement fade). This measured no GPU
+   difference within the noise (about ±1 ms).
+
+**Off switch.** `r.Nanite.Tessellation 0` (engine console variable, live or in
+`-ExecCmds`) turns the relief off; the ground keeps rendering through Nanite. To go back
+to the pre-WILD-17 landscape (not Nanite) at run time, use `landscape.RenderNanite 0`.
+
+**Cost.** Interleaved CSV runs, 15 s warm-up and 8 s measured, `csvprofile frames=600`;
+median of the frames from 5 s on that took under 60 ms (other jobs on this Mac kept the
+GPU busy in stretches of 100–200 ms frames). Each cell lists the runs of one mode.
+
+| View | Relief on (GPU ms) | `r.Nanite.Tessellation 0` | `landscape.RenderNanite 0` (old landscape) |
+|---|---|---|---|
+| sagebrush_flats | 17.14, 17.74, 17.52 | 13.38, 12.85, 12.62 | 11.25 (2 of 3 runs too short) |
+| forest_edge | 19.17, 17.95, 17.73 | 13.61, 13.90, 14.09 | 13.09, 13.06, 12.72 |
+
+| View | Relief on (frame ms) | `r.Nanite.Tessellation 0` | `landscape.RenderNanite 0` |
+|---|---|---|---|
+| sagebrush_flats | 28.45, 31.46, 29.48 | 29.59, 29.10, 28.35 | 14.04 |
+| forest_edge | 36.16, 28.20, 27.86 | 25.70, 27.47, 33.50 | 13.41, 13.39, 13.09 |
+
+- The relief costs about 4 ms of GPU time at both views (sagebrush_flats median 17.52
+  against 12.85, forest_edge 17.95 against 13.90). `r.Nanite.DicingRate 4` (engine
+  default 2) saved only about 1 ms (16.69, 16.47 against 17.5) and is not used.
+- **The Nanite landscape itself doubles the frame time** (about 13–14 ms to 27–29 ms,
+  about 75 fps to 35 fps), with or without the relief, while its GPU time rises by only
+  1–1.5 ms. The render thread waits about 13 ms a frame
+  (`Exclusive/RenderThread/EventWait`, 0.8 ms with the old landscape). Not the cause
+  (one run each, frame time still 25–27 ms): `grass.Enable 0`,
+  `r.Shadow.Virtual.Enable 0`, Lumen off, `ShowFlag.Landscape 0`. Still to find; see
+  *Known issues*.
+- `Tools/view_check.sh` with the relief on (load 3.6–4.9, other GPU jobs running): all
+  five views render with their lakes, grass, trees and far forest; average fps
+  jenny_lake_shore 7.6, sagebrush_flats 26.0, forest_edge 8.6, alpine_lake 11.8,
+  grand_teton_slope 26.3, every view with stretches of 100–200 ms frames from the other
+  jobs (1% low 4.8–9.8 fps). The map still has its 223 HLOD actors.
+
+**Traps.**
+
+- **The landscape's scale multiplies the displacement.** Nanite displaces along the
+  mesh's own normal in local space, so the landscape's Z scale (432.82) multiplies the
+  material's displacement magnitude: 7.5 cm became 32 m and the camera ended up under the
+  raised ground. `build_ground.py` divides by the scale (`LANDSCAPE_SCALE_Z`, from
+  `teton_terrain.json`). On slopes the relief leans towards vertical (on a 30° slope
+  about 11° off vertical, and about 3% shorter).
+- **`CameraPositionWS` is the shadow view's origin in shadow passes.** Nanite evaluates
+  the displacement once per view it rasterises; a fade from `CameraPositionWS` gave the
+  shadow map a different relief from the visible ground (rings of false self-shadow). The
+  node measures from `GetPrimaryView().WorldCameraOrigin`.
+- **Python cannot connect Displacement.** `MP_DISPLACEMENT` is hidden from Python's
+  `MaterialProperty`; `ConnectMaterialDisplacement` does it in C++.
+- **Size.** The Nanite meshes added 0.7 GB to `Content/__ExternalActors__/Maps/Tetons`
+  (1.79 to 2.51 GB). Landscape LOD 0 (every 2.5 m vertex) made the test map's landscape
+  packages about twice as large as LOD 1, so the Tetons would have grown by an estimated
+  2.6 GB; the elevation data has 10 m cells, so LOD 1 loses little.
+- The game's collision is still the plain terrain: on rock the feet can sink up to 8 cm
+  into the relief.
 
 ## Mac notes
 
@@ -952,6 +1036,11 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 
 ## Known issues
 
+- **The Nanite landscape halves the frame rate** (WILD-17): frame time about 13–14 ms
+  with the old landscape, 27–29 ms with Nanite, with or without the relief, while the GPU
+  time rises by 1–1.5 ms; the render thread waits about 13 ms a frame. Not found yet (see
+  *Close-up ground relief*). `landscape.RenderNanite 0` brings the old frame rate back at
+  run time, without the relief.
 - **Dark line on the water.** A thin dark diagonal line sometimes shows across
   the water near the horizon when swimming. Likely a reflection or triangulation
   edge artefact; not investigated.

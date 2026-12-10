@@ -4,48 +4,21 @@
     "grass": {
       "collision": false,
       "near": [
-        "/Game/Light_Foliage/Meshes/SM_Grass_01",
         "/Game/Light_Foliage/Meshes/SM_Grass_02",
         "/Game/Light_Foliage/Meshes/SM_Grass_03",
-        "/Game/Light_Foliage/Meshes/SM_Grass_04",
-        "/Game/Light_Foliage/Meshes/SM_Grass_05",
         "/Game/Light_Foliage/Meshes/SM_Grass_06",
-        "/Game/Light_Foliage/Meshes/SM_Grass_07",
         "/Game/Light_Foliage/Meshes/SM_Grass_08",
-        "/Game/GraniteFormations/Meshes/Vegetation/SM_Grass_01",
-        "/Game/GraniteFormations/Meshes/Vegetation/SM_Grass_02",
-        "/Game/GraniteFormations/Meshes/Vegetation/SM_Grass_03",
-        "/Game/GraniteFormations/Meshes/Vegetation/SM_Grass_04",
-        "/Game/GraniteFormations/Meshes/Vegetation/SM_Grass_05",
-        "/Game/FC_BirchTreeSample/Lowland_PlantModels/FC_GrassGround/GrassGround_01/SM_GrassGround_01",
-        "/Game/FC_BirchTreeSample/Lowland_PlantModels/FC_GrassGround/GrassGround_02/SM_GrassGround_02",
-        "/Game/FC_BirchTreeSample/Lowland_PlantModels/FC_CloverGround/SM_CloverGround_01"
+        "/Game/PN_GrassLibrary/Meshes/grassMesh/lowGrass_04_02_SM",
+        "/Game/PN_GrassLibrary/Meshes/grassMesh/lowGrass_10_02_SM"
       ],
       "far": []
     },
     "wildflowers": {
       "collision": false,
       "near": [
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_01_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_02_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_03_01",
         "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_04_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_05_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_06_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_07_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_08_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_09_01",
         "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_10_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_11_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_12_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_13_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_14_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_15_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_16_01",
         "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_17_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_18_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_19_01",
-        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_20_01",
         "/Game/Light_Foliage/Meshes/SM_Flowers_01"
       ],
       "far": []
@@ -53,10 +26,9 @@
     "sagebrush": {
       "collision": false,
       "near": [
-        "/Game/Megaplant_Library/Shrub_Greasewood/Shrub_Greasewood_01/SK_Greasewood_01_A",
-        "/Game/Megaplant_Library/Shrub_Greasewood/Shrub_Greasewood_01/SK_Greasewood_01_B",
-        "/Game/Megaplant_Library/Shrub_Greasewood/Shrub_Greasewood_01/SK_Greasewood_01_C",
-        "/Game/Megaplant_Library/Shrub_Greasewood/Shrub_Greasewood_01/SK_Greasewood_01_D"
+        "/Game/Light_Foliage/Meshes/SM_Shrub_01",
+        "/Game/Light_Foliage/Meshes/SM_Bush_03",
+        "/Game/Light_Foliage/Meshes/SM_Bush_04"
       ],
       "far": []
     },
@@ -257,7 +229,11 @@
     },
     "terrain_snow": {
       "collision": false,
-      "near": [],
+      "near": [
+        "/Game/Fab/Megascans/WindsweptSnow/T_WindsweptSnow_BC",
+        "/Game/Fab/Megascans/WindsweptSnow/T_WindsweptSnow_NRM",
+        "/Game/Fab/Megascans/WindsweptSnow/T_WindsweptSnow_ORM"
+      ],
       "far": []
     }
   }

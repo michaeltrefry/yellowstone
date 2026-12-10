@@ -28,6 +28,15 @@ def spawn(cls, loc, rot=(0, 0, 0)):
     return actor_sub.spawn_actor_from_class(cls, unreal.Vector(*loc), unreal.Rotator(roll=rot[0], pitch=rot[1], yaw=rot[2]))
 
 
+def terrain_material():
+    """MI_TetonTerrain (made by build_ground.py, not committed) when this checkout has it,
+    else the committed M_TetonTerrain with its plain defaults."""
+    for path in ("/Game/Terrain/MI_TetonTerrain", "/Game/Terrain/M_TetonTerrain"):
+        if unreal.EditorAssetLibrary.does_asset_exist(path):
+            return unreal.load_asset(path)
+    raise RuntimeError("no terrain material; run Tools/build_ground.sh or build_tetons first")
+
+
 if unreal.EditorAssetLibrary.does_asset_exist(MAP):
     raise RuntimeError(f"{MAP} exists; delete Content/Test first")
 level_editor.new_level(MAP, True)
@@ -36,7 +45,7 @@ scale[0] *= 8
 scale[1] *= 8
 landscape = lib.import_landscape_r16(os.path.join(GEN, "teton_height_small.r16"), 1017, 127, 1,
                                      unreal.Vector(*meta["location_cm"]), unreal.Vector(*scale),
-                                     unreal.load_asset("/Game/Terrain/M_TetonTerrain"), 4)
+                                     terrain_material(), 4)
 lib.set_world_streaming_enabled(False)
 
 sun = spawn(unreal.DirectionalLight, (0, 0, 300000), (0, -24, 180))

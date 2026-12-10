@@ -16,9 +16,10 @@ with hardware ray tracing, Lumen and Nanite (see *Mac notes*).
   - World Partition with streaming **on** for the forests and rocks only (see
     *Streaming and HLODs*). The whole terrain stays loaded (about 260 MB of heightmap),
     so distant peaks always show and the ground is always under the player.
-- **Terrain material.** `M_TetonTerrain` is a procedural Custom HLSL node: sage,
-  meadow and dirt below; rock on steep ground and above about 2950 m; snow above
-  about 3050 m on gentler slopes. There are no textures yet.
+- **Ground (WILD-5).** `MI_TetonTerrain` (an instance of `M_TetonTerrain`) blends four
+  textured layers, grass, dirt, rock and snow, by slope, height, the vegetation class map
+  and noise, and grows landscape grass: grass, wildflowers and sagebrush. Without the Fab
+  textures it falls back to the earlier plain colours. See *Textured ground and grass*.
 - **Sky.** Sun from the east (morning light on the Tetons' east face), Sky
   Atmosphere, volumetric clouds, real-time sky light, height fog with volumetric
   fog, and an unbound post-process volume.
@@ -100,6 +101,8 @@ Useful views:
 | `Tools/check_fab.py` | Fails if Fab / Megascans content or a built World Partition HLOD is committed (see *Keeping Fab content out of git*). Run it bare for the whole tree, or with `--staged`. Tests: `python3 Tools/test_check_fab.py`. |
 | `Tools/nature_assets.json` + `nature_assets.py` | The Fab asset table: which model each kind of plant, rock and ground surface uses (see [FAB_ASSETS.md](FAB_ASSETS.md) for what is in use and what to add). Placement scripts take paths only from here. `Tools/check_nature_assets.py` (editor script) logs which kinds this checkout has; `build_tetons.py` logs the same at the start. Tests: `python3 Tools/test_nature_assets.py`. |
 | `Tools/nature_placement.py` | Where every tree and rock goes (plain Python, numpy + Pillow) → `Saved/Nature/placement.bin`; `--check-lakes` counts built instances inside lake outlines. Tests: `python3 Tools/test_nature_placement.py`. See *Forests and rocks*. |
+| `Tools/ground_cover.py` | The ground maps (plain Python, numpy + Pillow) → `Saved/Ground/`: what the ground is made of and how dense each kind of grass grows, from the class map and the lake outlines; `--snow` prepares the Windswept Snow textures; `--check-lakes` tests a game run's grass against the lake outlines. Tests: `python3 Tools/test_ground_cover.py`. See *Textured ground and grass*. |
+| `Tools/build_ground.py` + `build_ground.sh` | The terrain material, its instance, the ground maps' textures and the landscape grass types (called by `build_tetons.py`; the .sh rebuilds only the ground of a saved map, about 4 min for the Tetons, 1 min for the test map). |
 | `Tools/build_nature.py` + `build_nature.sh` | Builds the forests and rocks into the open map from `placement.bin` (called by `build_tetons.py`; the .sh rebuilds only the nature of the saved map, about 3 min). |
 | `Tools/check_nature.py` + `check_nature.sh` | Read-only check of the saved map's forests and rocks: counts, collision test, lake count. |
 | `Tools/streaming.py` + `streaming.sh` | World Partition streaming setup (grid, loading range, HLOD layer, which actors stream). `build_tetons.py` and `build_nature.py` call it; the .sh applies it to a saved map without rebuilding. See *Streaming and HLODs*. |
@@ -319,6 +322,118 @@ Mesh* needs the GeometryProcessingAdapters module, which ships for Windows only 
 builder crashes with a null access in `UHLODBuilder::Build`), and *Simplified Mesh* needs
 the ProxyLOD plugin, also missing ("No mesh reduction module available").
 
+## Textured ground and grass (WILD-5)
+
+**Layers.** The terrain material (`Tools/build_ground.py`, one HLSL node) has four layers,
+each a Fab texture set from `Tools/nature_assets.json`: grass (Granite Formations steppe
+grass), dirt (dry soil), rock and snow (Megascans Windswept Snow). Where they go:
+
+- rock on slopes steeper than about 45°, above the treeline (about 2950 m) and on bare-rock cells
+  of the class map;
+- snow above the snowline (about 3050 m) and on snow cells, on gentle slopes only;
+- elsewhere grass or dirt, by how grassy each class is (meadow, wetland, aspen grassy;
+  forest floor mostly soil) with 8 m noise for patches; the Snake River's gravel bars
+  (water cells outside the lake outlines) are bare, damp soil;
+- under the lodgepole and spruce-fir forest (and partly aspen) the soil is needles and
+  duff: dark red-brown in darker patches of litter, about a third as bright as the open
+  soil (the forest share is the alpha of `T_GroundCover`). This only reads with
+  `r.AutoExposure.IgnoreMaterials=1` (`Config/DefaultEngine.ini`): by default the
+  auto-exposure measures surface colour, so a frame full of dark forest floor was
+  brightened until the duff looked like pale sand. With the setting it measures the light
+  instead; the open views look the same either way.
+
+The class map arrives as `T_GroundLayers` (from `Saved/Ground/ground_layers.png`, made by
+`Tools/ground_cover.py`), blurred over about 15 m so classes fade into each other. Where two
+layers meet, the textures' heights decide (the higher one wins over 0.25 of height), so
+grass fills the low ground between stones instead of a soft fade; farther away the
+blend softens, since the detail is too small to see.
+
+**No visible repeat.** Up close each layer is sampled three times at random offsets
+(stochastic tiling on a triangle grid); past about 60 m once, at a six times larger scale.
+Noise at 40 m and 450 m varies the colour. Steep rock is projected from three sides
+(triplanar, 4 m tiles), so cliffs are not stretched.
+
+**Blurred stripes up close (fixed).** The Granite Formations textures are made tileable
+by mirroring and blurring a band about 40 texels wide along their edges. Tiled at 2.5 m,
+that band showed as blurred stripes 15 cm wide on the ground. A stochastic tap within
+3.5% of its texture's edge now gives way to the other two. The single far tap and the
+triplanar rock still cross the band, but at their distance the mips hide it. The texture
+coordinates also come from the world position wrapped to 120 m in double precision
+(`UVWrapM`, a whole number of every tile size; the build checks this): far from the map
+origin a float position is only good to about a millimetre, a texel of the near textures.
+
+**Rock at cliff scale.** From a few hundred metres the 4 m rock texture is down to its
+small mips and the 10 m elevation data is smooth, so cliffs read as grey clay. The rock
+layer adds, in the same HLSL: the rock texture again at 40 m tiles (its shading, its
+height as dark cracks, and its normal at twice the strength), horizontal strata 3.5 m
+apart bent by noise, light and dark rock in patches of about 30 m, and streaks down
+steep faces. The near normal map is 1.6 times as strong. These are parameters on the
+material (`RockMacroTileM`, `RockMacroAmount`, `RockStrataM`, `RockNormalStrength`).
+
+Each texture's colour is moved to the
+earlier plain colour of its ground (sage, soil, grey granite): the Granite Formations sets
+are a bright desert, and the Tetons are not.
+
+**Why not the Granite Formations material functions.** The kit has functions for all of this
+(`MF_LS_HeightBlend2`, `MF_Landscape_TextureBombing`, `MF_LS_SlopeSurface`, triplanar
+sampling, `MF_LS_RGBAColorVariation`). A material that calls a function from a missing pack
+does not compile, and a fresh clone would show the checker material on the whole terrain.
+The HLSL node implements the same techniques itself.
+
+**Fresh clone.** `M_TetonTerrain`'s texture parameters default to engine textures (black
+base colour); `MI_TetonTerrain` sets the Fab ones this checkout has. A layer whose base
+colour reads black (its last mip) draws in the plain colours; with no Fab textures at all
+the terrain looks exactly as before WILD-5.
+
+**Grass.** Landscape grass types in `/Game/Terrain/Grass/` (`LGT_Grass`, `LGT_Wildflowers`,
+`LGT_Sagebrush`), one variety per mesh in the table's grass, wildflowers and sagebrush
+kinds. Unreal grows them around the camera from the material's grass output: the density
+map `T_GroundCover` (`Saved/Ground/ground_cover.png`), thinned on rock, snow and steep
+ground and patchy at 15 m, and nothing grows where snow shows. They never collide, and
+they stop drawing at 50 m (grass), 35 m (flowers) and 100 m (sagebrush). None cast
+dynamic shadows (contact shadows only), and their wind stops past 15 m; in an A/B at
+sagebrush_flats each of these saved about 0.3 ms of GPU time (see "Frame rate"). Densities, heights and
+distances are `GRASS_KINDS` at the top of `build_ground.py`. Kinds without meshes in this
+checkout grow nothing.
+
+**Not in the lakes.** The density map is exactly zero on every 10 m cell that a lake
+outline reaches into and four cells around it (`LAKE_CLEAR_CELLS`; the 14 outlines from
+`teton_terrain.json`, not the class map's water cells). The material reads the map
+bilinearly, so what it samples is zero at least 35 m outside every outline (two cells gave
+only about 16 m). That margin also covers the grid Unreal evaluates the grass on: 2.5 m
+between vertices on the Tetons and 20 m on the 1/8 test map, where a vertex up to 28 m
+from a lake point still feeds it. `test_ground_cover.py` checks every lake: nothing
+inside, and nothing within 20 m outside. A game run with `-AutoPhoto -GroundCoverCheck`
+checks the grass it grew: it counts the grass components that would block the player
+(query collision on and Block to the Pawn channel; expected 0), sweeps the player's
+capsule through sampled plant clusters against each grass component alone (expected:
+nothing blocks), fails if it found no grass at all, and writes the plant clusters to
+`Saved/Ground/cover_clusters.*`; then
+
+    Tools/.venv/bin/python Tools/ground_cover.py --check-lakes
+
+counts the clusters inside a lake outline (expected 0; it also fails if the file holds no
+clusters). `-GroundCoverCheckCollide` turns collision on for every grass component before
+the check, to show that the check then fails. Grass components keep no
+per-plant positions, only clusters of up to ~50 plants with their bounds, so a few
+clusters of sparse flowers or shrubs straddle a shore; that is not a plant in the water.
+
+**Rebuild.** `Tools/build_ground.sh` (the Tetons, about 4 min) or
+`GROUND_MAP=/Game/Test/WaterPluginTest Tools/build_ground.sh` (the 1/8 test map, about
+1 min; it has the same world size, so ground and grass look the same). A game run on the
+test map grows no grass unless it adds `"-ExecCmds=grass.GrassMap.UseRuntimeGeneration 1"`
+(the Tetons grows it without; I have not found why). With it, the ground check runs there:
+`... /Game/Test/WaterPluginTest -game -ViewFrom=300000,450000,11000,-10,162.8 -ViewDrop
+-AutoPhoto -GroundCoverCheck "-ExecCmds=grass.GrassMap.UseRuntimeGeneration 1"` passes
+(19 grass components, about 430,000 plants, 0 inside a lake), and fails with
+`-GroundCoverCheckCollide` added (19 of 19 components blocking). Turning collision on
+after the grass is grown creates no per-plant bodies, so the capsule sweeps still hit
+nothing; the failure comes from the collision-response count. `build_tetons.sh` /
+`.ps1` run it as part of the full build. On the test map, `NATURE_MAP=/Game/Test/WaterPluginTest
+Tools/build_nature.sh` grows its forest: the builds save a map under `/Game/Test/` (with its
+external actors and HLOD layers) only when that map is the one being built, and never a
+Fab pack folder.
+
 ## Mac notes
 
 - **Build the editor:**
@@ -385,6 +500,15 @@ clone; all worktrees of a clone share it):
   renamed to the setup's name, every HLOD actor gets the invalid grid
   `MainPartition:MainPartition` ("has an invalid runtime grid" in the editor log) and never
   streams in, so the game shows no far forest though the build succeeded.
+- **`MaterialEditingLibrary.delete_all_material_expressions` leaves about half the nodes**
+  (UE 5.8). Rebuilding a material with it piled up old nodes until it failed with "only one
+  Landscape Grass node"; `build_ground.py` calls it until none are left.
+- **`Texture.Sample` in a material's Custom HLSL fails the ray-tracing hit shaders** ("Opcode
+  Sample not valid in shader model lib_6_6(closesthit)"): use `SampleGrad` or `SampleLevel`.
+- **Landscape grass keeps no per-instance data on the CPU.** `GetInstanceCount` and
+  `GetOverlappingBoxTransforms` return nothing for grass components; only the cluster tree
+  (`ClusterTreePtr`: bounds and instance count of each leaf) is there, which is what the
+  `-GroundCoverCheck` reads.
 - **Opening a streamed map from a script.** The editor loads none of the streamed actors,
   so `get_all_level_actors()` misses the nature cells; call `streaming.load_all_actors()`
   first (`build_nature.py` and `check_nature.py` do).
@@ -456,6 +580,110 @@ clone; all worktrees of a clone share it):
 
 `Tools/view_check.sh` on the Apple M5 Max, rendered off-screen at 1920x1080 with vsync
 off. Average fps over 10 s.
+
+**After the exposure setting reached `[SystemSettings]` (WILD-5 review, 2026-12-09), two
+runs: not met.** Until this fix `r.AutoExposure.IgnoreMaterials=1` sat under the wrong
+ini section and never applied, so the two runs further down ran without it. Run 1 started
+at load 6.1 with the GPU 30% busy from other programs and ran at load 6.1–12.1 (median
+8.9); run 2 started at 7.2 with the GPU 31% busy and ran at 5.0–7.2 (median 6.1).
+
+| View | Run 1 | Run 2 | 1% low (run 1 / run 2) |
+|---|---|---|---|
+| jenny_lake_shore | 68.9 | 59.8 | 52.7 / 45.4 |
+| sagebrush_flats | 61.2 | 57.9 | 51.0 / 44.0 |
+| forest_edge | 57.4 | 62.2 | 40.9 / 47.8 |
+| alpine_lake | 69.4 | 71.7 | 50.1 / 51.9 |
+| grand_teton_slope | 92.7 | 90.2 | 64.0 / 61.7 |
+
+Reports: `Saved/ViewCheck/20261209_193154.txt` and `20261209_195241.txt`. The setting
+itself costs at most 0.3 ms of GPU time a frame (CSV medians, setting on / off):
+sagebrush_flats 12.03 / 12.03 ms, alpine_lake 11.21 / 10.90 ms, forest_edge 13.39 and
+14.68 / 13.23 ms. forest_edge's GPU time with the setting matches the cloud A/B below
+(13.22, 13.40 ms). The fps drop against the runs below follows the machine, not the
+build: the same forest_edge view with the same setting ran at 68.7 fps and, six minutes
+later, at 51.5 fps.
+
+**With textured ground, ground cover and cheaper clouds (WILD-5, 2026-12-09), two runs.**
+Each run started once the 1-minute load had stayed under 8 for 30 s. Run 1 started at load
+6.0 with the GPU 30% busy from other programs (`ioreg` "Device Utilization %", no Unreal
+running) and ran at load 6.0–12.2 (median 8.4); run 2 started at 7.7 with the GPU 32% busy
+and ran at 6.1–10.3 (median 8.1).
+
+| View | Run 1 | Run 2 | 1% low (run 1 / run 2) |
+|---|---|---|---|
+| jenny_lake_shore | 68.9 | 69.4 | 53.1 / 53.2 |
+| sagebrush_flats | 65.9 | 65.8 | 51.9 / 50.6 |
+| forest_edge | 69.2 | 69.5 | 46.8 / 53.0 |
+| alpine_lake | 82.1 | 84.9 | 63.0 / 62.2 |
+| grand_teton_slope | 104.3 | 105.0 | 70.6 / 72.0 |
+
+Reports: `Saved/ViewCheck/20261209_184736.txt` and `20261209_185239.txt`. Every view is
+over 60 fps in both runs. What made the difference is the clouds' self-shadow samples:
+`ShadowViewSampleCountScale` 0.3 on the cloud component (engine default 1), set by
+`Tools/build_tetons.py` and `Tools/build_starter_map.py`. A/B runs at fixed views, 8 s,
+CSV medians (`r.GPUCsvStatsEnabled 1`; the cloud passes are `VolumetricCloud`,
+`VolCloudReconstruction` and `VolCloudComposeOverScene`):
+
+| Setting (on top of the WILD-15 ones) | View | GPU frame ms | Cloud ms | fps |
+|---|---|---|---|---|
+| none | sagebrush_flats | 13.71, 13.70, 13.70 | 4.79, 4.72, 4.72 | 57.8, 57.6, 57.3 |
+| `ShadowViewSampleCountScale` 0.5 | sagebrush_flats | 13.09, 12.31, 12.29 | 3.59, 3.53, 3.51 | 62.7, 62.8, 62.5 |
+| `ShadowViewSampleCountScale` 0.3 | sagebrush_flats | 11.85 | 3.04 | 65.2 |
+| none | forest_edge | 15.80, 15.37 | 5.73, 5.68 | 59.3, 60.7 |
+| `ShadowViewSampleCountScale` 0.3 | forest_edge | 13.22, 13.40 | 3.76, 3.72 | 67.7, 69.6 |
+| `ViewSampleCountScale` 0.5 | sagebrush_flats | 12.66 | 3.78 | 61.6 |
+| `ViewSampleCountScale` 0.25 | sagebrush_flats | 10.93 | 2.15 | 69.2 |
+| `r.VolumetricCloud.ViewRaySampleMaxCount` 40 | sagebrush_flats | 12.25 | 3.27 | 62.7 |
+| `ShadowViewSampleCountScale` 0.5 + `ViewRaySampleMaxCount` 48 | sagebrush_flats | 11.65 | 2.78 | 66.3 |
+| `r.VolumetricCloud.Shadow.ViewRaySampleMaxCount` 8 | sagebrush_flats | 13.37 | 4.33 | 59.6 |
+| `r.VolumetricCloud.SkyAO 0` | sagebrush_flats | 13.75 | 4.80 | 57.7 |
+| `r.VolumetricCloud.EmptySpaceSkipping 1` | sagebrush_flats | 13.72 | 4.79 | 53.5 |
+
+Fewer self-shadow samples left the clouds' grain unchanged (mean absolute high-frequency
+detail in the sky 0.146–0.148 against 0.147, out of 255) and the sky within 0.7/255 of
+the default on average; the cloud interiors are slightly brighter. Fewer view samples
+(`ViewSampleCountScale`, `ViewRaySampleMaxCount` under 64) made the cloud edges grainy
+(0.17–0.31), so they were not kept. `r.VolumetricRenderTarget.Mode` was not changed: the
+default (0) already traces at quarter resolution, and WILD-15 found mode 2 softer.
+To change the scale in an existing map without rebuilding it, set it on the Clouds actor's
+component in the editor (or with `set VolumetricCloudComponent ShadowViewSampleCountScale
+0.3` in a game run, to try a value).
+
+**Before the cloud change (WILD-5, same day), two runs: not met.**
+Each run started once the 1-minute load had stayed under 8 for 30 s. Run 1 ran at load
+5.4–7.4 (median 6.5), run 2 at 5.0–9.7 (median 7.8). With no Unreal process running, other
+programs (Screen Sharing, WebKit, WindowServer) kept the GPU 32–33% busy (`ioreg`
+"Device Utilization %"), so these numbers are lower than on an idle GPU.
+
+| View | Run 1 | Run 2 | 1% low (run 1 / run 2) |
+|---|---|---|---|
+| jenny_lake_shore | 64.4 | 64.7 | 50.6 / 50.7 |
+| sagebrush_flats | 58.0 | 59.3 | 46.6 / 47.5 |
+| forest_edge | 57.5 | 59.5 | 44.8 / 46.7 |
+| alpine_lake | 67.0 | 71.9 | 49.4 / 54.0 |
+| grand_teton_slope | 88.1 | 87.6 | 60.9 / 61.2 |
+
+Reports: `Saved/ViewCheck/20261209_174343.txt` and `20261209_174824.txt`. sagebrush_flats
+and forest_edge missed 60 fps by 0.5–2.5 fps.
+
+What the ground cover costs at sagebrush_flats (8 s runs, interleaved, CSV median GPU
+time): grass on 56.5 and 56.4 fps (GPU 14.3 and 13.7 ms) against grass off 58.6 and 58.1
+fps (13.1 and 13.3 ms), so about 2 fps or 0.6–0.8 ms. Of that, the wind's velocity
+writes cost about 0.36 ms and the grass shadows about 0.16 ms
+(`r.Velocity.EnableVertexDeformation 0` 57.6 fps, `grass.DisableDynamicShadows 1` 57.8,
+both 58.5, against 56.5). The grass types now cast no dynamic shadow and stop waving past
+15 m. The GPU frame at that view: volumetric clouds 4.8 ms, Nanite visibility buffer
+2.6 ms, Lumen screen probes 1.0 ms, shadow depths 0.8 ms, volumetric fog 0.6 ms, base
+pass 0.6 ms. The render thread spends about 10.5 ms a frame waiting for occlusion
+results from the GPU (`r.AllowOcclusionQueries 0` cut it to 4.9 ms but left the frame
+rate the same), so the GPU is the limit. Not kept: `r.HZBOcclusion 1` (43.6 fps),
+`r.Visibility.TaskSchedule 0` (no change).
+
+Fps alone could not resolve the remaining 0.5–1 ms: with the other programs keeping
+the GPU 29–43% busy, the same setting measured 50–58 fps from run to run, so
+`r.VolumetricFog 0`, `grass.DensityScale 0.5` and `0.6`, and `grass.CullDistanceScale 0.7`
+all fell inside that spread. The CSV's GPU frame time is far steadier (13.70–13.71 ms in
+three default runs), so compare settings by that.
 
 **With streaming and HLODs (WILD-7, 2026-12-09), two runs.** Forests and rocks as in
 WILD-6 but every billboard drawn (no thinning), cells streamed within 1.5 km, merged-
@@ -594,8 +822,10 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 - **Dark line on the water.** A thin dark diagonal line sometimes shows across
   the water near the horizon when swimming. Likely a reflection or triangulation
   edge artefact; not investigated.
-- **Plain terrain.** The terrain is colour-only (no textures or grass yet), so
-  close up it looks like smooth felt.
+- **No sagebrush model.** The sagebrush is Light Foliage's grey shrub and two bushes,
+  scaled down; a real sagebrush (Artemisia) model would look better.
+- **Ground cover from the air.** Grass stops at 50 m and sagebrush at 100 m, so from a
+  high view the flats are the textured ground only.
 - **Billboard top cards.** The lodgepole billboards include a horizontal card; from the
   ground, trees just past 55 m (where the billboards take over) sometimes show it as a
   flat plate in the crown. A longer `NEAR_END_M` hides it but costs frame time.
@@ -616,8 +846,8 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 
 1. ~~**Mac bring-up.**~~ Done; Water-plugin lakes also done.
 2. **Ground cover and forests.**
-   - Forests and rocks are placed (WILD-6, see *Forests and rocks*). Still to do:
-     terrain textures, grass and sagebrush (WILD-5).
+   - Forests and rocks are placed (WILD-6, see *Forests and rocks*); terrain textures,
+     grass and sagebrush too (WILD-5, see *Textured ground and grass*).
    - ~~Re-enable streaming with HLODs.~~ Done (WILD-7, see *Streaming and HLODs*).
    - Fab / Megascans assets are the natural source, but the repo is public. Decide
      with the user whether to make it private, or keep those assets out of git.

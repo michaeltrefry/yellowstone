@@ -14,6 +14,9 @@ editor="$engine/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor
 python=python3
 [[ -x $root/Tools/.venv/bin/python ]] && python=$root/Tools/.venv/bin/python
 "$python" "$root/Tools/nature_placement.py"
+# The ground maps for the terrain material and its grass (WILD-5), and the snow textures
+# from the Launcher's Fab download if this machine has it.
+"$python" "$root/Tools/ground_cover.py" --snow
 
 rm -rf "$root/Content/Maps/Tetons.umap" \
     "$root/Content/__ExternalActors__/Maps/Tetons" \
@@ -26,7 +29,7 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 "$editor" "$root/Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root/Tools/build_tetons.py" \
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
-    grep -E 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness streaming: |LogWildernessBuild|Traceback|Error: ' |
+    grep -E 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness ground: |Wilderness streaming: |LogWildernessBuild|Traceback|Error: ' |
     sed -E 's/^\[[^]]+\]\[[^]]+\]//' | tee "$log" || true
 
 # The far forest's HLODs: built locally from the Fab meshes, never committed (WILD-7).

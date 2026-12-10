@@ -42,6 +42,15 @@ public:
 	/** Where a world point is on screen (Slate absolute coordinates), as last painted; unset before the first paint. */
 	TOptional<FVector2D> WorldToAbsolute(const FVector2D& WorldXY) const;
 
+	/** How fast the left stick moves the cursor at a tilt of 0..1, world cm per real second (0 in the dead zone). */
+	double StickCursorSpeed(double Tilt) const;
+
+#if !UE_BUILD_SHIPPING
+	/** -MapInputTest: ignore (and count) mouse moves with a non-zero delta, so someone using this Mac's mouse cannot move the cursor. */
+	void SetIgnorePointerMotion(bool bIgnore) { bIgnorePointerMotion = bIgnore; }
+	int32 GetIgnoredPointerMoves() const { return IgnoredPointerMoves; }
+#endif
+
 	// SWidget
 	virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D(1.0, 1.0); }
 	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
@@ -51,6 +60,8 @@ public:
 	virtual bool SupportsKeyboardFocus() const override { return true; }
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 	virtual FReply OnAnalogValueChanged(const FGeometry& MyGeometry, const FAnalogInputEvent& InAnalogInputEvent) override;
+	/** Forget the stick: its release may go to whatever has the focus now, which would leave the cursor drifting. */
+	virtual void OnFocusLost(const FFocusEvent& InFocusEvent) override;
 	virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FNavigationReply OnNavigation(const FGeometry& MyGeometry, const FNavigationEvent& InNavigationEvent) override;
@@ -75,11 +86,17 @@ private:
 	/** Cursor position on the picture, 0..1 across and down. */
 	FVector2D CursorUV = FVector2D(0.5, 0.5);
 
-	/** The gamepad's left stick (X right, Y up), -1..1. */
+	/** The gamepad's left stick (X right, Y up), -1..1. Zero when the map opens (a new widget each time) and when it loses
+	 *  the focus. */
 	FVector2D Stick = FVector2D::ZeroVector;
 
 	/** Geometry of the last tick, for WorldToAbsolute. */
 	TOptional<FGeometry> LastGeometry;
+
+#if !UE_BUILD_SHIPPING
+	bool bIgnorePointerMotion = false;
+	int32 IgnoredPointerMoves = 0;
+#endif
 };
 
 /**

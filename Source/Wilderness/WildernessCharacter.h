@@ -6,6 +6,7 @@
 #include "WildernessCharacter.generated.h"
 
 class AWildernessLake;
+class APlayerCameraManager;
 class FWildernessMapInputGuard;
 class SWildernessMap;
 class UCameraComponent;
@@ -33,7 +34,11 @@ public:
 	/** Open the full-screen map and pause the game (no-op if it is open or its data is missing). */
 	void OpenMap();
 
-	/** Close the map and unpause. Why names the key or reason, for the log. */
+	/**
+	 * Close the map and unpause. Why names the key or reason, for the log. Closed without choosing a point while a
+	 * teleport fade is still fading out (the map reopened during the fade-out), it cancels that teleport: the screen
+	 * fades back in where the player is.
+	 */
 	void CloseMap(const TCHAR* Why);
 
 	bool IsMapOpen() const { return MapWidget.IsValid(); }
@@ -41,7 +46,11 @@ public:
 	/** The open map's widget, if any (scripted tests drive it). */
 	TSharedPtr<SWildernessMap> GetMapWidget() const { return MapWidget; }
 
-	/** A point chosen on the map: close it, then teleport there. Source names the input ("mouse", "gamepad", "script"). */
+	/**
+	 * A point chosen on the map: close it, fade the screen to black, teleport there (TravelTo), keep the screen black
+	 * while the player is held for streaming, and fade back in once they are set down (see the teleport fade below).
+	 * Source names the input ("mouse", "gamepad", "script").
+	 */
 	void TeleportFromMap(const FVector2D& WorldXY, const TCHAR* Source);
 
 	/**
@@ -57,6 +66,17 @@ public:
 	/** Jump, shutter, photo-mode and map presses the game acted on (the map input test checks that none
 	 *  got through right after the map closed). */
 	int32 GetGameplayPresses() const { return GameplayPresses; }
+
+	/** A teleport fade is running (fading out, black or fading in); the player's input does nothing meanwhile. */
+	bool IsTeleportFading() const { return TeleportFade != ETeleportFade::None; }
+
+#if !UE_BUILD_SHIPPING
+	/** For the scripted input tests: the fade's state and amount, whether the player is held for streaming, photo mode. */
+	const TCHAR* GetTeleportFadeName() const;
+	float GetTeleportFadeAlpha() const { return TeleportFadeAlpha; }
+	bool IsAwaitingGround() const { return bAwaitingGround; }
+	bool IsPhotoMode() const { return bPhotoMode; }
+#endif
 
 protected:
 	virtual void BeginPlay() override;
@@ -99,6 +119,9 @@ private:
 	void ToggleMap();
 	void JumpPressed();
 	void ShutterPressed();
+
+	/** True (and counted, and logged for a press) while a teleport fade runs: the input handlers then do nothing. */
+	bool IgnoreInputWhileFading(const TCHAR* Press);
 
 	/** Where the player would be put down at one X / Y (EvaluateLanding), or where FindLanding chose. */
 	struct FLanding
@@ -150,8 +173,89 @@ private:
 	/** True if the capsule at Location would overlap something that blocks the player; OutWhat names it. */
 	bool IsCapsuleBlockedAt(const FVector& Location, FString& OutWhat) const;
 
-	/** Log where a teleport ended up, a moment after it (horizontal error, standing or swimming). */
+	/** Log where a teleport ended up, a moment after it and once the fade is over (horizontal error, standing or swimming). */
 	void LogTeleportResult();
+
+	/**
+	 * The teleport fade (WILD-20). Out: the screen fades to black where the player is; then TravelTo. Black: it stays
+	 * black while the player is held (SettleOnGround) and, once they are set down, until the nature cells within
+	 * TeleportFadeStreamingRadius have streamed in too (at most TeleportFadeExtraWait). In: it fades back. Driven from
+	 * Tick through the camera manager's manual fade, on real (undilated) frame time; it stops while the map pauses the
+	 * game. A teleport during Out redirects it, during Black travels at once (the screen is already black), during In
+	 * fades out again from where it is. It is cleared at once at end play and when unpossessed, and fades in after
+	 * TeleportFadeMaxBlack whatever the hold is doing, so it never stays black. Closing the map without choosing a point
+	 * during Out cancels the teleport (CloseMap). From the confirm until In ends, the player's input does nothing
+	 * (IgnoreInputWhileFading): the handlers check the fade's state, so every way the fade ends gives the input back.
+	 */
+	enum class ETeleportFade : uint8 { None, Out, Black, In };
+
+	/** Start or redirect a faded teleport to WorldXY (see ETeleportFade). */
+	void StartTeleportFade(const FVector2D& WorldXY, const TCHAR* Source);
+
+	/** Advance the fade by this frame's time (bAdvance; Tick passes false while the map pauses the game) and apply it. */
+	void TickTeleportFade(bool bAdvance);
+
+	/** From Black: start fading in. Why says what ended the wait, for the log. */
+	void BeginTeleportFadeIn(const FString& Why);
+
+	/** Turn the fade off at once (end play, unpossessed). */
+	void ClearTeleportFade(const TCHAR* Why);
+
+	/** Remove the map widget, give the input back to the game and unpause (CloseMap without the cancel). */
+	void CloseMapWidget(const TCHAR* Why);
+
+	ETeleportFade TeleportFade = ETeleportFade::None;
+	/** 0 clear, 1 black: the share of the brightness taken off the screen. */
+	float TeleportFadeAlpha = 0.f;
+	/** During Out: where to travel once the screen is black. */
+	TOptional<FVector2D> FadeTravelXY;
+	FString FadeTravelSource;
+	/** The camera manager the fade was applied to, so it can be cleared after the controller is gone. */
+	TWeakObjectPtr<APlayerCameraManager> FadeCameraManager;
+	/** Real time (FPlatformTime::Seconds) of the confirm, of the screen turning black (the travel), of the player being
+	 *  set down (< 0 until then) and of the fade-in starting, for the log. */
+	double FadeConfirmedAt = 0.0;
+	double FadeBlackAt = 0.0;
+	double FadeSettledAt = -1.0;
+	double FadeInStartAt = 0.0;
+	/** Real seconds black since the last travel, and since the player was set down (TeleportFadeMaxBlack,
+	 *  TeleportFadeExtraWait): unclamped frame time, not counted while the map pauses the game. */
+	double FadeBlackSeconds = 0.0;
+	double FadeSettledSeconds = 0.0;
+	/** FadeBlackSeconds at which to ask again whether the cells within TeleportFadeStreamingRadius are activated. */
+	double FadeNextStreamingCheck = 0.0;
+	/** The fade-out was cancelled (the map closed without a choice): it fades back in where the player is. */
+	bool bFadeCancelled = false;
+	/** Input ignored during this fade: move and look frames, and presses (jump, sprint, photo mode, shutter, ...). */
+	int32 FadeIgnoredFrames = 0;
+	int32 FadeIgnoredPresses = 0;
+	/** Fades started from a clear screen (a redirect or a second teleport during a fade is not a new one); the photo hooks
+	 *  photograph the first mid-fade. */
+	int32 FadedTeleports = 0;
+
+	static constexpr float TeleportFadeOutSeconds = 0.3f;
+	static constexpr float TeleportFadeInSeconds = 0.5f;
+	/** Real seconds black (not paused) after which the fade comes back in even if the player is still held. A backstop:
+	 *  usually the hold's own timeout (SpawnStreamingTimeout, 30 s by default) ends it first, but that timeout counts game
+	 *  seconds, which run slower than real ones with slomo or frames longer than the world's frame-time limit, and
+	 *  -SpawnWaitTimeout can set it longer. */
+	static constexpr double TeleportFadeMaxBlack = 40.0;
+	/** The visible ramp advances by at most this many seconds a frame, so a hitch (streaming, a photo) does not skip
+	 *  it. The black-time limits count unclamped real time. */
+	static constexpr float TeleportFadeMaxStep = 0.1f;
+
+	/** After the player is set down, the screen stays black until the cells within this radius (cm) have streamed in
+	 *  too, so trees just past the hold's 50 m do not pop in (-TeleportFadeRadius=cm; 0 turns the wait off). */
+	float TeleportFadeStreamingRadius = 30000.f;
+	/** ... but no longer than this many real seconds after the player was set down. */
+	static constexpr double TeleportFadeExtraWait = 2.0;
+	/** The nature cells' grid (the World Partition runtime hash set's main partition; Tools/streaming.py). The fade's
+	 *  streaming query asks about it only, so another grid (a future one with a loading range under its radius) cannot
+	 *  hold the screen black. */
+	static const FName NatureGridName;
+	/** Whether any streaming cell is in NatureGridName (checked once, at the first fade); if none, the query asks about
+	 *  every grid. */
+	mutable TOptional<bool> NatureGridFound;
 
 	/** Hold the player in place until terrain with collision exists below, then set them on it. */
 	void SettleOnGround();
@@ -162,6 +266,10 @@ private:
 	 * without streaming. Gravity stays off until then, so the player never falls before the ground exists.
 	 */
 	bool IsWorldLoadedAround(const FVector& Location) const;
+
+	/** True once every cell within Radius (cm) of Location is loaded and activated; always true without streaming.
+	 *  bNatureOnly: only the nature cells' grid (NatureGridName), not the HLOD grid. */
+	bool AreCellsActivatedWithin(const FVector& Location, double Radius, bool bNatureOnly = false) const;
 
 	/**
 	 * IsWorldLoadedAround, until the player has waited SpawnStreamingTimeout: then log a warning and
@@ -228,6 +336,19 @@ private:
 
 	/** -TeleportTraceMiss: treat every teleport's ground trace as a miss (tests the fallback). */
 	bool bTeleportTraceMiss = false;
+
+	/** -TeleportNotLoaded: during a teleport fade the streaming queries report "not loaded" (tests the timeouts). */
+	bool bTeleportNotLoaded = false;
+
+	/** -TeleportPhotos: a photo when each teleport's fade-in ends, and on the first teleport mid-fade too. */
+	bool bTeleportPhotos = false;
+
+	/** -MapTeleport=X,Y[;X,Y...]: the scripted teleports, the next one to run, and -MapTeleportGap (seconds after the
+	 *  previous confirm; < 0: one second after the previous teleport's result). */
+	TArray<FVector2D> ScriptedTeleports;
+	int32 NextScriptedTeleport = 0;
+	float ScriptedTeleportGap = -1.f;
+	void RunNextScriptedTeleport();
 
 	bool bAwaitingGround = true;
 

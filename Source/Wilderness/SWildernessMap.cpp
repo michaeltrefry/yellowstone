@@ -144,14 +144,25 @@ void SWildernessMap::Tick(const FGeometry& AllottedGeometry, const double InCurr
 		}
 	}
 	bHadFocus = HasUserFocus(UserIndex).IsSet();
-	const double Tilt = FMath::Min(Stick.Size(), 1.0);
-	if (Tilt > StickDeadZone)
+	const double Speed = StickCursorSpeed(Stick.Size());
+	if (Speed > 0.0)
 	{
-		// Squared response: fine control near the dead zone, fast at full tilt. Stick Y is up; the picture's V is down.
+		// Real seconds, so the speed does not depend on the frame rate. Stick Y is up; the picture's V is down.
 		const FVector2D Dir = Stick.GetSafeNormal();
-		const double Speed = StickSpeed * FMath::Square((Tilt - StickDeadZone) / (1.0 - StickDeadZone));
-		CursorUV = (CursorUV + FVector2D(Dir.X, -Dir.Y) * Speed * InDeltaTime).ClampAxes(0.0, 1.0);
+		CursorUV = (CursorUV + FVector2D(Dir.X, -Dir.Y) * (Speed / Data->WorldSize) * InDeltaTime).ClampAxes(0.0, 1.0);
 	}
+}
+
+double SWildernessMap::StickCursorSpeed(double Tilt) const
+{
+	const UWildernessMapData* D = Data.Get();
+	Tilt = FMath::Min(Tilt, 1.0);
+	if (!D || D->WorldSize <= 0.0 || Tilt <= StickDeadZone)
+	{
+		return 0.0;
+	}
+	// Squared response: fine control near the dead zone, fast at full tilt.
+	return D->WorldSize * StickSpeed * FMath::Square((Tilt - StickDeadZone) / (1.0 - StickDeadZone));
 }
 
 FReply SWildernessMap::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
@@ -193,8 +204,27 @@ FReply SWildernessMap::OnAnalogValueChanged(const FGeometry& MyGeometry, const F
 	return FReply::Unhandled();
 }
 
+void SWildernessMap::OnFocusLost(const FFocusEvent& InFocusEvent)
+{
+	SLeafWidget::OnFocusLost(InFocusEvent);
+	Stick = FVector2D::ZeroVector;
+}
+
 FReply SWildernessMap::OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
+#if !UE_BUILD_SHIPPING
+	if (bIgnorePointerMotion && !MouseEvent.GetCursorDelta().IsZero())
+	{
+		++IgnoredPointerMoves;
+		return FReply::Handled();
+	}
+#endif
+	// Follow the mouse only when it moves. Slate also sends moves with the pointer at rest (every frame or two while it
+	// is over the window); acting on those put the cursor back under the pointer each time and undid the stick.
+	if (MouseEvent.GetCursorDelta().IsZero())
+	{
+		return FReply::Handled();
+	}
 	if (const TOptional<FVector2D> UV = LocalToUV(MyGeometry, MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition())))
 	{
 		CursorUV = *UV;

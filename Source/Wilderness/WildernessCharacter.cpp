@@ -1,6 +1,7 @@
 #include "WildernessCharacter.h"
 
 #include "Camera/CameraComponent.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
@@ -32,6 +33,7 @@
 #include "WildernessNatureCollision.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
+#include "WorldPartition/WorldPartitionRuntimeHash.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
 
 namespace
@@ -48,6 +50,15 @@ namespace
 
 	/** Seconds after a teleport to log where the player ended up. */
 	constexpr float TeleportResultDelay = 3.f;
+
+	/** The loading range of the nature cells (Tools/streaming.py LOADING_RANGE_M), for the teleport fade's log. */
+	constexpr double NatureLoadingRangeCm = 150000.0;
+
+	const TCHAR* FadeName(uint8 State)
+	{
+		static const TCHAR* Names[] = { TEXT("none"), TEXT("fading out"), TEXT("black"), TEXT("fading in") };
+		return State < UE_ARRAY_COUNT(Names) ? Names[State] : TEXT("?");
+	}
 
 	/** FindLanding's rings: 1 m apart (and samples 1 m apart on each) out to 20 m, then 2.5 m. */
 	constexpr double LandingRingStepNear = 100.0;
@@ -201,6 +212,10 @@ void AWildernessCharacter::BeginPlay()
 #if !UE_BUILD_SHIPPING
 	// Test hooks (WILD-19), not in shipping builds.
 	bTeleportTraceMiss = FParse::Param(FCommandLine::Get(), TEXT("TeleportTraceMiss"));
+	// WILD-20: force the teleport's streaming waits to time out; photograph each teleport's fade; the fade's wait radius.
+	bTeleportNotLoaded = FParse::Param(FCommandLine::Get(), TEXT("TeleportNotLoaded"));
+	bTeleportPhotos = FParse::Param(FCommandLine::Get(), TEXT("TeleportPhotos"));
+	FParse::Value(FCommandLine::Get(), TEXT("TeleportFadeRadius="), TeleportFadeStreamingRadius);
 
 	// -MapOpen=Seconds: open the map then (with -AutoPhoto at a later delay, the photo shows it).
 	float MapOpenAt = -1.f;
@@ -212,36 +227,61 @@ void AWildernessCharacter::BeginPlay()
 	// -MapTeleport=X,Y (world cm): at -MapTeleportAt=Seconds (default 8) open the map, put its cursor on
 	// that point and confirm, as a click or the gamepad's confirm button does. With -MapInputTest=mouse or
 	// =gamepad the point is reached through simulated key, mouse and stick input instead.
+	// -MapTeleport=X,Y;X,Y;... (WILD-20): one teleport after another, each one second after the previous one's
+	// result, or -MapTeleportGap=Seconds after the previous confirm; the game quits after the last one's result.
 	FString MapTeleport;
-	TArray<FString> XY;
-	const bool bMapTeleport = FParse::Value(FCommandLine::Get(), TEXT("MapTeleport="), MapTeleport, false);
-	// Plain numbers only (IsNumeric: a sign, digits, one point), so "12x" is refused rather than read as 12.
-	if (bMapTeleport && (MapTeleport.ParseIntoArray(XY, TEXT(","), true) != 2 || !XY[0].TrimStartAndEnd().IsNumeric() ||
-		!XY[1].TrimStartAndEnd().IsNumeric()))
+	// FParse::Value skips spaces after the '=', so "-MapTeleport= -AutoPhoto" would read "-AutoPhoto": check for an empty value first.
+	const TCHAR* MapTeleportArg = FCString::Strifind(FCommandLine::Get(), TEXT("-MapTeleport="));
+	const TCHAR MapTeleportFirst = MapTeleportArg ? MapTeleportArg[FCString::Strlen(TEXT("-MapTeleport="))] : TEXT('\0');
+	const bool bMapTeleportEmpty = MapTeleportArg && (MapTeleportFirst == TEXT('\0') || FChar::IsWhitespace(MapTeleportFirst));
+	if (bMapTeleportEmpty || FParse::Value(FCommandLine::Get(), TEXT("MapTeleport="), MapTeleport, false))
 	{
-		UE_LOG(LogTemp, Error, TEXT("Wilderness: -MapTeleport=%s is not two numbers X,Y (world cm); no teleport"), *MapTeleport);
+		TArray<FString> Points;
+		// Empty entries kept (no culling), so "1,,2" or "1,2;;3,4" is refused rather than read as "1,2" or two points.
+		MapTeleport.ParseIntoArray(Points, TEXT(";"), false);
+		if (bMapTeleportEmpty || MapTeleport.TrimStartAndEnd().IsEmpty())
+		{
+			UE_LOG(LogTemp, Error, TEXT("Wilderness: -MapTeleport= has no points (expected X,Y or X,Y;X,Y;... in world cm); no teleport"));
+			Points.Reset();
+		}
+		for (const FString& Point : Points)
+		{
+			TArray<FString> XY;
+			// Plain numbers only (IsNumeric: a sign, digits, one point), so "12x" is refused rather than read as 12.
+			if (Point.ParseIntoArray(XY, TEXT(","), false) != 2 || !XY[0].TrimStartAndEnd().IsNumeric() ||
+				!XY[1].TrimStartAndEnd().IsNumeric())
+			{
+				UE_LOG(LogTemp, Error, TEXT("Wilderness: -MapTeleport=%s: %s is not two numbers X,Y (world cm); no teleport"), *MapTeleport, *Point);
+				ScriptedTeleports.Reset();
+				break;
+			}
+			ScriptedTeleports.Emplace(FCString::Atod(*XY[0].TrimStartAndEnd()), FCString::Atod(*XY[1].TrimStartAndEnd()));
+		}
 	}
-	else if (bMapTeleport)
+	if (ScriptedTeleports.Num() > 0)
 	{
-		const FVector2D Target(FCString::Atod(*XY[0].TrimStartAndEnd()), FCString::Atod(*XY[1].TrimStartAndEnd()));
 		float At = 8.f;
 		FParse::Value(FCommandLine::Get(), TEXT("MapTeleportAt="), At);
+		FParse::Value(FCommandLine::Get(), TEXT("MapTeleportGap="), ScriptedTeleportGap);
 		FString InputTest;
 		FParse::Value(FCommandLine::Get(), TEXT("MapInputTest="), InputTest);
+		if (!InputTest.IsEmpty() && ScriptedTeleports.Num() > 1)
+		{
+			UE_LOG(LogTemp, Error, TEXT("Wilderness: -MapInputTest=%s drives one teleport, to the first point of -MapTeleport; the other %d point(s) are ignored"),
+				*InputTest, ScriptedTeleports.Num() - 1);
+			ScriptedTeleports.SetNum(1);
+		}
 		FTimerHandle Timer;
-		GetWorldTimerManager().SetTimer(Timer, FTimerDelegate::CreateWeakLambda(this, [this, Target, InputTest]()
+		GetWorldTimerManager().SetTimer(Timer, FTimerDelegate::CreateWeakLambda(this, [this, InputTest]()
 		{
 			if (!InputTest.IsEmpty())
 			{
-				WildernessRunMapInputTest(this, InputTest, Target);
+				// The input test drives one teleport (the first point) itself.
+				NextScriptedTeleport = ScriptedTeleports.Num();
+				WildernessRunMapInputTest(this, InputTest, ScriptedTeleports[0]);
 				return;
 			}
-			OpenMap();
-			if (MapWidget)
-			{
-				MapWidget->SetCursorWorld(Target);
-				MapWidget->Confirm(TEXT("script"));
-			}
+			RunNextScriptedTeleport();
 		}), FMath::Max(At, 0.01f), false);
 	}
 #endif
@@ -358,8 +398,30 @@ void AWildernessCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInpu
 	Input->BindAction(MapAction, ETriggerEvent::Started, this, &AWildernessCharacter::ToggleMap);
 }
 
+bool AWildernessCharacter::IgnoreInputWhileFading(const TCHAR* Press)
+{
+	if (!IsTeleportFading())
+	{
+		return false;
+	}
+	if (Press)
+	{
+		++FadeIgnoredPresses;
+		UE_LOG(LogTemp, Display, TEXT("Wilderness: teleport fade: ignored %s (%s)"), Press, FadeName(static_cast<uint8>(TeleportFade)));
+	}
+	else
+	{
+		++FadeIgnoredFrames;
+	}
+	return true;
+}
+
 void AWildernessCharacter::Move(const FInputActionValue& Value)
 {
+	if (IgnoreInputWhileFading(nullptr))
+	{
+		return;
+	}
 	if (bPhotoMode || bAutoPhoto)
 	{
 		return; // Tripod: the camera stays put while composing.
@@ -371,7 +433,7 @@ void AWildernessCharacter::Move(const FInputActionValue& Value)
 
 void AWildernessCharacter::Look(const FInputActionValue& Value)
 {
-	if (bAutoPhoto)
+	if (bAutoPhoto || IgnoreInputWhileFading(nullptr))
 	{
 		return;
 	}
@@ -384,6 +446,11 @@ void AWildernessCharacter::Look(const FInputActionValue& Value)
 
 void AWildernessCharacter::StartSprint()
 {
+	// Only the press is ignored during a fade; the release (StopSprint) always goes through.
+	if (IgnoreInputWhileFading(TEXT("sprint")))
+	{
+		return;
+	}
 	GetCharacterMovement()->MaxWalkSpeed = SprintSpeed;
 }
 
@@ -394,18 +461,30 @@ void AWildernessCharacter::StopSprint()
 
 void AWildernessCharacter::JumpPressed()
 {
+	if (IgnoreInputWhileFading(TEXT("jump")))
+	{
+		return;
+	}
 	++GameplayPresses;
 	Jump();
 }
 
 void AWildernessCharacter::ShutterPressed()
 {
+	if (IgnoreInputWhileFading(TEXT("shutter")))
+	{
+		return;
+	}
 	++GameplayPresses;
 	Shutter();
 }
 
 void AWildernessCharacter::TogglePhotoMode()
 {
+	if (IgnoreInputWhileFading(TEXT("photo mode")))
+	{
+		return;
+	}
 	++GameplayPresses;
 	bPhotoMode = !bPhotoMode;
 	TargetFOV = bPhotoMode ? FMath::Min(Camera->FieldOfView, 60.f) : DefaultFOV;
@@ -422,7 +501,7 @@ void AWildernessCharacter::TogglePhotoMode()
 
 void AWildernessCharacter::Zoom(const FInputActionValue& Value)
 {
-	if (!bPhotoMode)
+	if (!bPhotoMode || IgnoreInputWhileFading(nullptr))
 	{
 		return;
 	}
@@ -433,7 +512,7 @@ void AWildernessCharacter::Zoom(const FInputActionValue& Value)
 
 void AWildernessCharacter::ApertureWider()
 {
-	if (bPhotoMode)
+	if (bPhotoMode && !IgnoreInputWhileFading(TEXT("aperture")))
 	{
 		FStopIndex = FMath::Max(FStopIndex - 1, 0);
 		ApplyDepthOfField();
@@ -442,7 +521,7 @@ void AWildernessCharacter::ApertureWider()
 
 void AWildernessCharacter::ApertureNarrower()
 {
-	if (bPhotoMode)
+	if (bPhotoMode && !IgnoreInputWhileFading(TEXT("aperture")))
 	{
 		FStopIndex = FMath::Min(FStopIndex + 1, NumFStops - 1);
 		ApplyDepthOfField();
@@ -451,7 +530,7 @@ void AWildernessCharacter::ApertureNarrower()
 
 void AWildernessCharacter::ToggleAutofocus()
 {
-	if (bPhotoMode)
+	if (bPhotoMode && !IgnoreInputWhileFading(TEXT("autofocus")))
 	{
 		bAutofocus = !bAutofocus;
 	}
@@ -501,15 +580,28 @@ void AWildernessCharacter::CapturePhoto()
 		*FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S_%s"))));
 	// With the map open the photo is of the map, so it keeps the UI.
 	FScreenshotRequest::RequestScreenshot(LastPhotoPath, IsMapOpen(), false);
-	UE_LOG(LogTemp, Display, TEXT("Wilderness photo: %s at %s facing %s, FOV %.1f, %s%s"), *LastPhotoPath,
+	UE_LOG(LogTemp, Display, TEXT("Wilderness photo: %s at %s facing %s, FOV %.1f, %s%s%s"), *LastPhotoPath,
 		*Camera->GetComponentLocation().ToString(), *Camera->GetComponentRotation().ToString(), Camera->FieldOfView,
 		*GetCharacterMovement()->GetMovementName(),
 		IsMapOpen() ? *FString::Printf(TEXT(", map open, game %s, game time %.2f s"),
-			GetWorld()->IsPaused() ? TEXT("paused") : TEXT("NOT paused"), GetWorld()->GetTimeSeconds()) : TEXT(""));
+			GetWorld()->IsPaused() ? TEXT("paused") : TEXT("NOT paused"), GetWorld()->GetTimeSeconds()) : TEXT(""),
+		TeleportFade != ETeleportFade::None ? *FString::Printf(TEXT(", teleport fade %s at %.2f black"),
+			FadeName(static_cast<uint8>(TeleportFade)), TeleportFadeAlpha) : TEXT(""));
 	PhotoSavedMessageUntil = GetWorld()->GetTimeSeconds() + 2.5f;
 }
 
 bool AWildernessCharacter::IsWorldLoadedAround(const FVector& Location) const
+{
+	if (bTeleportNotLoaded && TeleportFade != ETeleportFade::None)
+	{
+		return false;
+	}
+	return AreCellsActivatedWithin(Location, SpawnStreamingRadius);
+}
+
+const FName AWildernessCharacter::NatureGridName(TEXT("MainPartition"));
+
+bool AWildernessCharacter::AreCellsActivatedWithin(const FVector& Location, double Radius, bool bNatureOnly) const
 {
 	const UWorld* World = GetWorld();
 	const UWorldPartition* WorldPartition = World->GetWorldPartition();
@@ -520,7 +612,51 @@ bool AWildernessCharacter::IsWorldLoadedAround(const FVector& Location) const
 	}
 	FWorldPartitionStreamingQuerySource Query(Location);
 	Query.bUseGridLoadingRange = false;
-	Query.Radius = SpawnStreamingRadius;
+	Query.Radius = Radius;
+	if (bNatureOnly)
+	{
+		if (!NatureGridFound.IsSet())
+		{
+			// Once: a query restricted to a grid name that no cell has would always report "complete", silently.
+			int32 Cells = 0;
+			int32 NatureCells = 0;
+			TMap<FName, int32> Grids;
+			if (const UWorldPartitionRuntimeHash* Hash = WorldPartition->RuntimeHash)
+			{
+				Hash->ForEachStreamingCells([&](const UWorldPartitionRuntimeCell* Cell)
+				{
+					++Cells;
+					++Grids.FindOrAdd(Cell && Cell->RuntimeCellData ? Cell->RuntimeCellData->GridName : NAME_None);
+					return true;
+				});
+				FWorldPartitionStreamingQuerySource Everywhere(FVector::ZeroVector);
+				Everywhere.bUseGridLoadingRange = false;
+				Everywhere.Radius = 10000000.f; // 100 km: the whole map
+				Everywhere.TargetGrids = {NatureGridName};
+				Hash->ForEachStreamingCellsQuery(Everywhere, [&](const UWorldPartitionRuntimeCell*) { ++NatureCells; return true; });
+			}
+			FString GridList;
+			for (const TPair<FName, int32>& Grid : Grids)
+			{
+				GridList += FString::Printf(TEXT("%s%s %d"), GridList.IsEmpty() ? TEXT("") : TEXT(", "), *Grid.Key.ToString(), Grid.Value);
+			}
+			NatureGridFound = NatureCells > 0;
+			if (*NatureGridFound)
+			{
+				UE_LOG(LogTemp, Display, TEXT("Wilderness: the teleport fade's streaming query asks about grid %s only: %d of the %d streaming cells (by grid: %s)"),
+					*NatureGridName.ToString(), NatureCells, Cells, *GridList);
+			}
+			else
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Wilderness: no streaming cell is in grid %s (by grid: %s); the teleport fade's streaming query asks about every grid"),
+					*NatureGridName.ToString(), GridList.IsEmpty() ? TEXT("none") : *GridList);
+			}
+		}
+		if (*NatureGridFound)
+		{
+			Query.TargetGrids = {NatureGridName};
+		}
+	}
 	return Streaming->IsStreamingCompleted(EWorldPartitionRuntimeCellState::Activated, {Query}, false);
 }
 
@@ -823,6 +959,27 @@ void AWildernessCharacter::CloseMap(const TCHAR* Why)
 	{
 		return;
 	}
+	CloseMapWidget(Why);
+	// Closed without choosing a point while a teleport is still fading out (the map was reopened during the fade-out):
+	// cancel the teleport and fade back in here. Once black, the player has already travelled, so the fade goes on.
+	if (TeleportFade == ETeleportFade::Out && FadeTravelXY.IsSet())
+	{
+		UE_LOG(LogTemp, Display, TEXT("Wilderness: teleport fade: cancelled at %.2f black (the map closed without a choice: %s); not travelling to X=%.0f Y=%.0f, fading back in at %s"),
+			TeleportFadeAlpha, Why, FadeTravelXY->X, FadeTravelXY->Y, *GetActorLocation().ToString());
+		FadeTravelXY.Reset();
+		bFadeCancelled = true;
+		TeleportFade = ETeleportFade::In;
+		FadeInStartAt = FPlatformTime::Seconds();
+		FadeBlackAt = FadeInStartAt;
+	}
+}
+
+void AWildernessCharacter::CloseMapWidget(const TCHAR* Why)
+{
+	if (!IsMapOpen())
+	{
+		return;
+	}
 	if (UGameViewportClient* Viewport = GetWorld()->GetGameViewport())
 	{
 		Viewport->RemoveViewportWidgetContent(MapWidget.ToSharedRef());
@@ -847,12 +1004,14 @@ void AWildernessCharacter::UnPossessed()
 {
 	// Before Super, which clears Controller: CloseMap restores that controller's input mode and unpauses.
 	CloseMap(TEXT("unpossessed"));
+	ClearTeleportFade(TEXT("unpossessed"));
 	Super::UnPossessed();
 }
 
 void AWildernessCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	CloseMap(*FString::Printf(TEXT("end play: %s"), *UEnum::GetValueAsString(EndPlayReason)));
+	ClearTeleportFade(TEXT("end play"));
 	if (MapInputGuard)
 	{
 		if (FSlateApplication::IsInitialized())
@@ -866,9 +1025,239 @@ void AWildernessCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void AWildernessCharacter::TeleportFromMap(const FVector2D& WorldXY, const TCHAR* Source)
 {
-	CloseMap(Source);
-	TravelTo(WorldXY, Source);
+	// Not CloseMap: a point was chosen, so a fade-out in progress is redirected, not cancelled.
+	CloseMapWidget(Source);
+	StartTeleportFade(WorldXY, Source);
 }
+
+void AWildernessCharacter::StartTeleportFade(const FVector2D& WorldXY, const TCHAR* Source)
+{
+	const ETeleportFade Was = TeleportFade;
+	FadeConfirmedAt = FPlatformTime::Seconds();
+	bFadeCancelled = false;
+	if (Was == ETeleportFade::None)
+	{
+		// A new fade (a redirect or a second teleport during a fade continues the same one).
+		++FadedTeleports;
+		FadeIgnoredFrames = 0;
+		FadeIgnoredPresses = 0;
+	}
+	UE_LOG(LogTemp, Display, TEXT("Wilderness: teleport fade: confirmed (%s) X=%.0f Y=%.0f with the fade %s at %.2f black; %s"),
+		Source, WorldXY.X, WorldXY.Y, FadeName(static_cast<uint8>(Was)), TeleportFadeAlpha,
+		Was == ETeleportFade::Black ? TEXT("already black: travelling now")
+			: Was == ETeleportFade::Out ? TEXT("redirecting the fade-out")
+			: TEXT("fading out"));
+	if (Was == ETeleportFade::Black)
+	{
+		// The screen is already black (a teleport still held): go now. TravelTo restarts the hold.
+		FadeBlackAt = FadeConfirmedAt;
+		FadeSettledAt = -1.0;
+		FadeBlackSeconds = 0.0;
+		FadeNextStreamingCheck = 0.0;
+		TravelTo(WorldXY, Source);
+		return;
+	}
+	// From clear, or from wherever a fade-in had got to.
+	TeleportFade = ETeleportFade::Out;
+	FadeTravelXY = WorldXY;
+	FadeTravelSource = Source;
+	TickTeleportFade(false); // apply the fade's current amount; Tick advances it
+}
+
+void AWildernessCharacter::TickTeleportFade(bool bAdvance)
+{
+	if (TeleportFade == ETeleportFade::None)
+	{
+		return;
+	}
+	// Real frame time, so slomo does not stretch it; none while the map pauses the game. The visible ramp takes at most
+	// TeleportFadeMaxStep a frame, so a hitch does not skip it; the black-time limits count the real time unclamped, so a
+	// low frame rate does not stretch them.
+	const double RealStep = bAdvance ? FApp::GetDeltaTime() : 0.0;
+	const float Step = FMath::Min(static_cast<float>(RealStep), TeleportFadeMaxStep);
+	const float Before = TeleportFadeAlpha;
+	switch (TeleportFade)
+	{
+	case ETeleportFade::Out:
+		TeleportFadeAlpha = FMath::Min(1.f, TeleportFadeAlpha + Step / TeleportFadeOutSeconds);
+		if (TeleportFadeAlpha >= 1.f && FadeTravelXY.IsSet())
+		{
+			TeleportFade = ETeleportFade::Black;
+			FadeBlackAt = FPlatformTime::Seconds();
+			FadeSettledAt = -1.0;
+			FadeBlackSeconds = 0.0;
+			FadeNextStreamingCheck = 0.0;
+			const FVector2D XY = *FadeTravelXY;
+			FadeTravelXY.Reset();
+			TravelTo(XY, *FadeTravelSource);
+		}
+		break;
+	case ETeleportFade::Black:
+		FadeBlackSeconds += RealStep;
+		if (!bAwaitingGround)
+		{
+			if (FadeSettledAt < 0.0)
+			{
+				FadeSettledAt = FPlatformTime::Seconds();
+				FadeSettledSeconds = FadeBlackSeconds;
+			}
+			// Set down: wait a little longer for the nature cells just past the hold's radius (asking every
+			// StreamingCheckInterval), unless this travel's hold timed out (TravelTo resets bStreamingTimedOut).
+			bool bWiderLoaded = TeleportFadeStreamingRadius <= SpawnStreamingRadius;
+			if (!bWiderLoaded && !bStreamingTimedOut && FadeBlackSeconds >= FadeNextStreamingCheck)
+			{
+				FadeNextStreamingCheck = FadeBlackSeconds + StreamingCheckInterval;
+				bWiderLoaded = !bTeleportNotLoaded && AreCellsActivatedWithin(GetActorLocation(), TeleportFadeStreamingRadius, true);
+			}
+			if (bStreamingTimedOut)
+			{
+				BeginTeleportFadeIn(TEXT("the hold timed out"));
+			}
+			else if (bWiderLoaded)
+			{
+				BeginTeleportFadeIn(FString::Printf(TEXT("cells within %.0f m loaded"), FMath::Max(TeleportFadeStreamingRadius, SpawnStreamingRadius) / 100.f));
+			}
+			else if (FadeBlackSeconds - FadeSettledSeconds >= TeleportFadeExtraWait)
+			{
+				BeginTeleportFadeIn(FString::Printf(TEXT("cells within %.0f m still not all loaded after %.1f s more"),
+					TeleportFadeStreamingRadius / 100.f, TeleportFadeExtraWait));
+			}
+		}
+		else if (FadeBlackSeconds >= TeleportFadeMaxBlack)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Wilderness: teleport fade: still held after %.1f s black (real seconds, unpaused; %.1f s by the wall clock since the travel); fading in anyway"),
+				FadeBlackSeconds, FPlatformTime::Seconds() - FadeBlackAt);
+			BeginTeleportFadeIn(TEXT("the black limit"));
+		}
+		break;
+	case ETeleportFade::In:
+		TeleportFadeAlpha = FMath::Max(0.f, TeleportFadeAlpha - Step / TeleportFadeInSeconds);
+		break;
+	default:
+		break;
+	}
+
+	APlayerController* PC = Cast<APlayerController>(Controller);
+	if (PC && PC->PlayerCameraManager && PC->PlayerCameraManager != FadeCameraManager.Get())
+	{
+		// The controller's camera manager changed mid-fade: take the fade off the old one before using the new one.
+		if (APlayerCameraManager* Old = FadeCameraManager.Get())
+		{
+			Old->StopCameraFade();
+		}
+		FadeCameraManager = PC->PlayerCameraManager;
+	}
+	APlayerCameraManager* CameraManager = FadeCameraManager.Get();
+	if (TeleportFade == ETeleportFade::In && TeleportFadeAlpha <= 0.f)
+	{
+		const double Now = FPlatformTime::Seconds();
+		const FString Ignored = FString::Printf(TEXT("input ignored: %d move / look frames, %d presses"), FadeIgnoredFrames, FadeIgnoredPresses);
+		if (bFadeCancelled)
+		{
+			UE_LOG(LogTemp, Display, TEXT("Wilderness: teleport fade: done (cancelled) at %s; back in %.2f s; %.2f s from the confirm (real seconds); %s"),
+				*GetActorLocation().ToString(), Now - FadeInStartAt, Now - FadeConfirmedAt, *Ignored);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Display, TEXT("Wilderness: teleport fade: done at %s; out %.2f s, black %.2f s (held for streaming %.2f s, then %.2f s more), in %.2f s; %.2f s from the confirm (real seconds); %s"),
+				*GetActorLocation().ToString(), FadeBlackAt - FadeConfirmedAt, FadeInStartAt - FadeBlackAt,
+				(FadeSettledAt >= 0.0 ? FadeSettledAt : FadeInStartAt) - FadeBlackAt,
+				FadeSettledAt >= 0.0 ? FadeInStartAt - FadeSettledAt : 0.0, Now - FadeInStartAt, Now - FadeConfirmedAt, *Ignored);
+		}
+		TeleportFade = ETeleportFade::None;
+		if (CameraManager)
+		{
+			CameraManager->StopCameraFade();
+		}
+		FadeCameraManager.Reset();
+#if !UE_BUILD_SHIPPING
+		if (bTeleportPhotos)
+		{
+			Shutter();
+		}
+#endif
+		return;
+	}
+	if (CameraManager)
+	{
+		// The camera fade blends towards black in linear light, so an amount A leaves (1 - A)^(1/2.2) of the
+		// brightness on screen (measured: 0.78 at A = 0.43). Pass the amount that makes the brightness on screen
+		// 1 - TeleportFadeAlpha, so the fade looks even rather than holding bright and darkening at the end.
+		CameraManager->SetManualCameraFade(1.f - FMath::Pow(1.f - TeleportFadeAlpha, 2.2f), FLinearColor::Black, false);
+	}
+#if !UE_BUILD_SHIPPING
+	// The first teleport is also photographed half-way through each fade.
+	if (bTeleportPhotos && FadedTeleports == 1 && ((Before < 0.5f && TeleportFadeAlpha >= 0.5f) || (Before > 0.5f && TeleportFadeAlpha <= 0.5f)))
+	{
+		Shutter();
+	}
+#endif
+}
+
+void AWildernessCharacter::BeginTeleportFadeIn(const FString& Why)
+{
+	TeleportFade = ETeleportFade::In;
+	FadeInStartAt = FPlatformTime::Seconds();
+	const FVector Loc = GetActorLocation();
+	FString What;
+	const double GroundZ = GroundBelow(Loc, What);
+	const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	const TCHAR* Yes = TEXT("loaded");
+	const TCHAR* No = TEXT("NOT loaded");
+	UE_LOG(LogTemp, Display, TEXT("Wilderness: teleport fade: fading in (%s) after %.2f s black; at %s, movement %s, %s; nature cells within %.0f m %s, within %.0f m %s, within %.0f m %s%s"),
+		*Why, FadeInStartAt - FadeBlackAt, *Loc.ToString(), *GetCharacterMovement()->GetMovementName(),
+		FMath::IsNaN(GroundZ) ? TEXT("NO ground under the player")
+			: *FString::Printf(TEXT("ground under the player (%s), capsule bottom %.0f cm above it"), *What, Loc.Z - HalfHeight - GroundZ),
+		SpawnStreamingRadius / 100.f, AreCellsActivatedWithin(Loc, SpawnStreamingRadius) ? Yes : No,
+		TeleportFadeStreamingRadius / 100.f, AreCellsActivatedWithin(Loc, TeleportFadeStreamingRadius, true) ? Yes : No,
+		NatureLoadingRangeCm / 100.0, AreCellsActivatedWithin(Loc, NatureLoadingRangeCm, true) ? Yes : No,
+		bAwaitingGround ? TEXT("; the player is still held") : TEXT(""));
+}
+
+void AWildernessCharacter::ClearTeleportFade(const TCHAR* Why)
+{
+	if (TeleportFade == ETeleportFade::None)
+	{
+		return;
+	}
+	UE_LOG(LogTemp, Display, TEXT("Wilderness: teleport fade: cleared (%s) while %s"), Why, FadeName(static_cast<uint8>(TeleportFade)));
+	TeleportFade = ETeleportFade::None;
+	TeleportFadeAlpha = 0.f;
+	FadeTravelXY.Reset();
+	if (APlayerCameraManager* CameraManager = FadeCameraManager.Get())
+	{
+		CameraManager->StopCameraFade();
+	}
+	FadeCameraManager.Reset();
+}
+
+#if !UE_BUILD_SHIPPING
+const TCHAR* AWildernessCharacter::GetTeleportFadeName() const
+{
+	return FadeName(static_cast<uint8>(TeleportFade));
+}
+
+void AWildernessCharacter::RunNextScriptedTeleport()
+{
+	if (!ScriptedTeleports.IsValidIndex(NextScriptedTeleport))
+	{
+		return;
+	}
+	const FVector2D Target = ScriptedTeleports[NextScriptedTeleport++];
+	UE_LOG(LogTemp, Display, TEXT("Wilderness: scripted teleport %d of %d to X=%.0f Y=%.0f"), NextScriptedTeleport, ScriptedTeleports.Num(), Target.X, Target.Y);
+	OpenMap();
+	if (MapWidget)
+	{
+		MapWidget->SetCursorWorld(Target);
+		MapWidget->Confirm(TEXT("script"));
+	}
+	if (ScriptedTeleportGap >= 0.f && ScriptedTeleports.IsValidIndex(NextScriptedTeleport))
+	{
+		FTimerHandle Timer;
+		GetWorldTimerManager().SetTimer(Timer, this, &AWildernessCharacter::RunNextScriptedTeleport, FMath::Max(ScriptedTeleportGap, 0.01f), false);
+	}
+}
+#endif
 
 void AWildernessCharacter::TravelTo(const FVector2D& WorldXY, const TCHAR* Source)
 {
@@ -877,6 +1266,9 @@ void AWildernessCharacter::TravelTo(const FVector2D& WorldXY, const TCHAR* Sourc
 	const FVector2D XY = ClampToLandscape(WorldXY);
 	GetCharacterMovement()->StopMovementImmediately();
 	bAwaitingView = false;
+	// A timeout belongs to the hold it ended: an earlier one (the spawn's, a previous teleport's) must not end this
+	// teleport's fade early (TickTeleportFade).
+	bStreamingTimedOut = false;
 	// Hold without gravity; SettleOnGround (Tick) waits for the cells around the landing to stream in (the
 	// spawn's wait, with its timeout), looks for the landing again and sets the player down.
 	auto HoldUntilSettled = [this, XY](const FVector& QueryLocation)
@@ -926,9 +1318,9 @@ void AWildernessCharacter::TravelTo(const FVector2D& WorldXY, const TCHAR* Sourc
 
 void AWildernessCharacter::LogTeleportResult()
 {
-	if (bAwaitingGround)
+	if (bAwaitingGround || TeleportFade != ETeleportFade::None)
 	{
-		// Still waiting for the ground or the cells around it; look again shortly.
+		// Still waiting for the ground or the cells around it, or still fading; look again shortly.
 		GetWorldTimerManager().SetTimer(TeleportResultTimer, this, &AWildernessCharacter::LogTeleportResult, 0.5f, false);
 		return;
 	}
@@ -962,6 +1354,28 @@ void AWildernessCharacter::LogTeleportResult()
 		GetWorld()->GetTimeSeconds() - TeleportTime, TeleportRequested.X, TeleportRequested.Y, *Loc.ToString(),
 		GetControlRotation().Yaw, FVector2D::Distance(FVector2D(Loc), TeleportRequested) / 100.0,
 		*Movement->GetMovementName(), *State);
+#if !UE_BUILD_SHIPPING
+	// -MapTeleport with several points: the next one, or quit after the last (time for its photo first).
+	if (ScriptedTeleports.Num() > 1)
+	{
+		FTimerHandle Timer;
+		if (ScriptedTeleports.IsValidIndex(NextScriptedTeleport))
+		{
+			if (ScriptedTeleportGap < 0.f)
+			{
+				GetWorldTimerManager().SetTimer(Timer, this, &AWildernessCharacter::RunNextScriptedTeleport, 1.f, false);
+			}
+		}
+		else
+		{
+			UE_LOG(LogTemp, Display, TEXT("Wilderness: scripted teleports done (%d); quitting"), ScriptedTeleports.Num());
+			GetWorldTimerManager().SetTimer(Timer, FTimerDelegate::CreateWeakLambda(this, []()
+			{
+				FPlatformMisc::RequestExit(false, TEXT("MapTeleport"));
+			}), 2.f, false);
+		}
+	}
+#endif
 }
 
 void AWildernessCharacter::UpdateFocus()
@@ -1103,6 +1517,7 @@ void AWildernessCharacter::Tick(float DeltaSeconds)
 		FSlateApplication::Get().UnregisterInputPreProcessor(MapInputGuard);
 		MapInputGuard.Reset();
 	}
+	TickTeleportFade(!GetWorld()->IsPaused());
 	if (GetWorld()->IsPaused())
 	{
 		// Only the map pauses the game; a photo of it still has to be taken.

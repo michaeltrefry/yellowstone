@@ -40,7 +40,8 @@ public:
 	 * Turn Nanite on or off for Landscape and all its streaming proxies. LODIndex is the landscape
 	 * LOD the Nanite meshes are made from (0 = every vertex, 1 = every second one). Turning it on
 	 * builds the Nanite meshes now. Returns the number of proxies whose Nanite mesh is built and up
-	 * to date (0 when turning it off), or -1 on an error.
+	 * to date (0 when turning it off), or -1 on an error, including any proxy left without an
+	 * up-to-date Nanite mesh.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
 	static int32 SetLandscapeNanite(ALandscape* Landscape, bool bEnable, int32 LODIndex);

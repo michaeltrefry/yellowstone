@@ -610,7 +610,8 @@ ms / GPU ms.
   material's displacement magnitude: 7.5 cm became 32 m and the camera ended up under the
   raised ground. `build_ground.py` divides by the scale (`LANDSCAPE_SCALE_Z`, from
   `teton_terrain.json`). On slopes the relief leans towards vertical (on a 30° slope
-  about 11° off vertical, and about 3% shorter).
+  about 11° off vertical, and about 3% shorter; on a 70° cliff about 42° off, and about
+  64% of full height).
 - **`CameraPositionWS` is the shadow view's origin in shadow passes.** Nanite evaluates
   the displacement once per view it rasterises; a fade from `CameraPositionWS` gave the
   shadow map a different relief from the visible ground (rings of false self-shadow). The
@@ -1081,7 +1082,21 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 
 - **The relief costs about 1.6 ms a frame** (WILD-17; 2.3 ms of GPU time): see *Close-up
   ground relief*, *Cost*. The Nanite landscape's own doubling of the frame time is fixed
-  (one material, see *Traps* there).
+  (one material, see *Traps* there). The editor viewport still pays for one Nanite
+  material per landscape component (about 13 ms): the shared material is applied only in
+  game and PIE worlds, so it is never saved into the map.
+- **Relief shadows can lag the camera** (WILD-17). The relief and its fade depend on the
+  camera's distance, but virtual shadow maps keep cached pages. Ground first drawn at
+  50–70 m (no relief) can cast flat shadows after you walk up to it, until its pages are
+  redrawn. Not visible in the still or walking photos; not tested at running speed.
+- **`r.Nanite.VSMInvalidateOnLODDelta=1` is experimental and global** (WILD-17). It also
+  covers the trees and every platform. On a GPU with a smaller Nanite streaming pool it
+  could redraw shadow pages continuously; measured only on the M5 Max. The engine's
+  throttle is `r.Shadow.Virtual.DeferredInvalidationBudget`.
+- **Shared landscape material is set once** (WILD-17). `UWildernessNaniteLandscape` sets
+  the overrides at BeginPlay and when a level streams in. If the engine rebuilt a proxy's
+  Nanite mesh later in a PIE session (after a landscape edit), the overrides could point
+  at the wrong slots; restart PIE after editing the landscape.
 - **Dark line on the water.** A thin dark diagonal line sometimes shows across
   the water near the horizon when swimming. Likely a reflection or triangulation
   edge artefact; not investigated.

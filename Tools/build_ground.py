@@ -102,11 +102,12 @@ RELIEF_CM = {"grass": 3.0, "dirt": 5.0, "rock": 8.0, "snow": 2.0}
 # ridges. The soil's cracks are narrow and need the fine mips to show as grooves.
 RELIEF_SMOOTH_CM = {"grass": 1.0, "dirt": 1.0, "rock": 3.0, "snow": 2.0}
 RELIEF_FADE_M = (30.0, 50.0)
-# Past these view depths (m) Nanite fades the displacement itself and, past the second,
-# draws the ground without tessellating it at all, which is what makes the relief cheap far
-# out. Nanite measures this in pixels of the largest displacement, so the depths hold at
-# 1920 x 1080 and a 90 degree field of view and scale with the view's resolution (at
-# 1280 x 720, two thirds); they sit well past RELIEF_FADE_M so they never cut the relief.
+# Past these view depths (m) Nanite is meant to fade the displacement itself and, past the
+# second, draw the ground without tessellating it. Nanite measures this in pixels of the
+# largest displacement; relief_pixels assumes how it counts them (over MaxPixelsPerEdge, at
+# the full 1080-pixel view height), which is not checked against the engine source. If the
+# assumption is wrong the cut-off lands elsewhere; A/B runs showed no GPU difference with or
+# without it (HANDOFF). The depths sit well past RELIEF_FADE_M so they should not cut the relief.
 RELIEF_TESS_END_M = (80.0, 100.0)
 
 # Landscape grass. density: instances per 100 m2 where the kind's cover map is 1, shared
@@ -964,7 +965,7 @@ def enable_nanite(landscape):
     its Nanite meshes now, from landscape LOD NANITE_LOD."""
     built = unreal.WildernessBuildLibrary.set_landscape_nanite(landscape, True, NANITE_LOD)
     if built <= 0:
-        raise RuntimeError(f"no Nanite mesh built for {landscape.get_actor_label()}")
+        raise RuntimeError(f"Nanite build failed or incomplete for {landscape.get_actor_label()} (see the log)")
     log(f"Nanite on {landscape.get_actor_label()} (LOD {NANITE_LOD}): {built} proxies built")
 
 

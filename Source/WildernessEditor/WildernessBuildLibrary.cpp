@@ -180,6 +180,13 @@ int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bE
 	});
 	UE_LOG(LogWildernessBuild, Display, TEXT("Nanite on (LOD %d): %d of %d landscape proxies have an up-to-date Nanite mesh"),
 		LODIndex, NumUpToDate, NumProxies);
+	if (NumUpToDate < NumProxies)
+	{
+		// A proxy without a Nanite mesh renders as the old landscape: no relief, different LOD.
+		UE_LOG(LogWildernessBuild, Error, TEXT("SetLandscapeNanite: %d landscape proxies have no up-to-date Nanite mesh"),
+			NumProxies - NumUpToDate);
+		return -1;
+	}
 	return NumUpToDate;
 }
 

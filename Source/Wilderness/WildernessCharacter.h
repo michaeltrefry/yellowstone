@@ -110,7 +110,7 @@ private:
 	TEnumAsByte<EMovementMode> ViewMovementMode = MOVE_Flying;
 
 	/** -ViewWalk=Seconds: once on the ground, walk forward (backwards if negative) for that long,
-	 *  for photos taken while or after the camera moves. WalkUntil is the game time it stops;
+	 *  for photos taken while or after the camera moves. ViewWalkUntil is the game time it stops;
 	 *  < 0 until landed. */
 	float ViewWalkSeconds = 0.f;
 	double ViewWalkUntil = -1.0;

@@ -669,11 +669,19 @@ ms / GPU ms.
 full-screen map of the 20.32 km square and pauses the game. It shows the shaded relief, the
 lakes, the landmarks of `teton_terrain.json` and an orange arrow at the player pointing the way
 they face (yaw 0 is east, right on the map). Move the cursor with the mouse or the gamepad's
-left stick; a left click, Enter or the gamepad's A button (bottom face) takes you there, facing
-as before. M, Escape, View or B (right face) close the map. While the map is open it has the
+left stick (see *Cursor* below); a left click, Enter or the gamepad's A button (bottom face)
+takes you there, facing as before. M, Escape, View or B (right face) close the map. While the map is open it has the
 input focus (`FInputModeUIOnly`), so the game's own A (jump) and stick bindings do nothing; if
 something else takes the focus (switching apps, for example), the map takes it back on its next
 tick, so M / Escape / View / B still work.
+
+**Cursor.** It starts on the player. The left stick moves it at a speed per real second
+(`SWildernessMap::StickCursorSpeed`), so the frame rate does not change how far it goes: nothing
+inside the 0.2 dead zone, then rising with the square of the tilt past it, up to 0.4 picture
+widths (8.1 km) a second at full tilt. It stops when the stick reads 0 again. The mouse moves it
+only when the pointer really moves (a cursor delta that is not zero): Slate also sends mouse moves
+while the pointer rests over the window, every frame or two. Until WILD-20 the map followed those
+too, so with the pointer resting on the picture the stick could not move the cursor (see *Traps*).
 
 **Keys after the map closes** (`FWildernessMapInputGuard`, a Slate input pre-processor
 registered while the map is open and until it is no longer needed). The key or button that closed
@@ -776,13 +784,22 @@ shutter and unregistering the input guard.
 - Input, simulated: `-MapTeleport=X,Y -MapInputTest=mouse` (M open; M held with repeats closes
   the map and it stays closed; M open; all focus cleared, the map takes it back; Escape close; M
   open; a double-click on the point teleports there and its second click is ignored, no photo) or
-  `=gamepad` (the same with View, View held, View, B; then the left stick to the point and A held
-  with repeats: no jump). `WildernessRunMapInputTest` (`Source/Wilderness/WildernessMapInputTest.*`)
+  `=gamepad` (the same with View, View held, View, B; then the left stick: at tilt 0.6 for 1 s it
+  must move the cursor its speed times the real time taken, within 15%; it steers the cursor to
+  within 1.5 m of the point while the test sends Slate's mouse moves for a pointer resting on the
+  map where it opened; released, the cursor must not move; A held with repeats: no jump).
+  `WildernessRunMapInputTest` (`Source/Wilderness/WildernessMapInputTest.*`)
   sends the events into `FSlateApplication::Process*Event`, the same entry point as the
   platform's real input, so they go through the input guard, the viewport, the Enhanced Input
-  mapping and the map widget. Both passed (10/10 and 11/11). Not tested: a real mouse, keyboard
-  and gamepad by hand, a real app switch (the test clears the focus instead), and the gamepad's
-  own analog dead zones and button mapping on macOS.
+  mapping and the map widget. Both passed (10/10 and 13/13 since WILD-20). The steering asks for
+  the tilt whose speed (`StickCursorSpeed`) would cover the distance left in 0.25 s, so it closes
+  in without overshooting at any frame rate (the WILD-19 version's lowest tilt, 0.45, moved the
+  cursor 13 m a frame at 60 fps against the 1.5 m tolerance). During the stick steps the map
+  ignores mouse moves with a non-zero delta (`SetIgnorePointerMotion`, not in shipping builds), so
+  someone using the Mac's mouse cannot move the cursor; an input pre-processor did not do it (in
+  off-screen runs it saw none of the pointer's moves that reached the map). Not tested: a real
+  mouse, keyboard and gamepad by hand, a real app switch (the test clears the focus instead), and
+  the gamepad's own analog dead zones and button mapping on macOS.
 - `-MapOpen=8 -MeasureFps=3 -AutoPhoto -AutoPhotoDelay=10` measures 3 s of the open map's
   frames (before this fix the measurement's world timer never fired while paused).
 
@@ -882,9 +899,14 @@ Other paths:
   fading out`, back to black in 0.13 s, then the second teleport as usual.
 - **End play while black** (`-TeleportNotLoaded -AutoPhoto -AutoPhotoDelay=10`): the photo at
   10 s is black (every pixel 0) and the quit logs `teleport fade: cleared (end play) while black`.
-- `-MapInputTest=mouse` passed (10/10). `-MapInputTest=gamepad` failed at the stick step in this
-  session (cursor 6.0–7.7 km from the target after 30 s, three runs), also with the WILD-19 code
-  rebuilt unchanged, so the cause is not the fade; see *Known issues*.
+- `-MapInputTest=mouse` passed (10/10). `-MapInputTest=gamepad` first failed at the stick step
+  (cursor 6.0–7.7 km from the target after 30 s, three runs), also with the WILD-19 code rebuilt
+  unchanged: the map followed Slate's mouse moves for this Mac's resting pointer (see *Cursor*
+  and *Traps*). After the fix it passed 13/13 in three runs, one at `t.MaxFPS 15` (69 ms frames):
+  the speed check moved the cursor within 0.5% of its speed times the real time in all three
+  (54–57 frames of 18–19 ms, and 15 frames of 69 ms), and the steering reached 1.4–1.5 m in
+  1.4–2.1 s. With only the fix taken out, the test fails with the cursor held 7.1 km from the
+  target, at the resting pointer. Logs: `Saved/WILD-20/final_*.log`, `regress_noguard3.log`.
 
 Photos: `chain_r300_01.png` (half-way through the first fade-out), `_02` (half-way through the
 first fade-in), `_03`–`_12` (each teleport just after its fade-in); `timeout30_*.png`;
@@ -1045,6 +1067,15 @@ clone; all worktrees of a clone share it):
   animation and with the component tick off. The spruce use the lodgepole meshes until a
   static spruce pack is added. `primary_component_tick.can_ever_tick` isn't writable
   from Python; `AddMeshInstances` turns the tick off in C++.
+- **Slate sends mouse moves while the pointer is at rest** (WILD-20). Every frame or two while
+  the pointer is over the game window (`-RenderOffscreen` runs too), the widget under it gets
+  `OnMouseMove` with a zero cursor delta at the pointer's position. The map set its cursor from
+  every move, so with the pointer resting on the picture the gamepad stick could not move the
+  cursor: `-MapInputTest=gamepad` failed with the cursor stuck 6.0–7.7 km from the target, at
+  wherever this Mac's pointer was, and passed when the pointer happened to be off the picture.
+  Act on a mouse move only when its cursor delta is not zero. Simulated-input runs also get the
+  real mouse of whoever is using the Mac; the gamepad test has the map ignore its moves during the
+  stick steps.
 
 ## Frame rate
 
@@ -1375,11 +1406,6 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 - **The Water plugin is Experimental** in UE 5.8.
 - **Small yellow-green blob in the water reflection** when swimming in Jenny
   Lake (the swimming view above, just below centre). Not investigated.
-- **The gamepad map input test fails at the stick step** (found in WILD-20). On 2026-12-10
-  `-MapInputTest=gamepad` left the cursor 6.0–7.7 km from the target after the 30 s steering
-  limit in three runs, the WILD-19 code rebuilt unchanged included; it passed (11/11) in the
-  WILD-19 run earlier the same day (`Saved/WILD-19/tp_input_gamepad.log`). The mouse test still passes. Not investigated; a guess is a real controller or
-  other input on this Mac sending its own left-stick values.
 
 ## Roadmap (agreed with the user, roughly in order)
 

@@ -69,6 +69,18 @@ itself is never modified; `FabUsageFixes` is a top-level Content folder that is 
 the copies on its first `Tools/build_nature.sh` run; until then the lodgepole pines render
 with the default material.
 
+**Pine impostors baked locally (WILD-23).** Past 55 m the five full-size lodgepole meshes
+draw as octahedral impostors: pictures of each mesh from 144 directions, which
+`Tools/bake_impostors.sh` renders into `Content/FabImpostors/<mesh>/` (two 2048x2048
+textures, a quad mesh and a material instance per mesh). The pictures are made from the
+pack, so that folder is a top-level Content folder that is not ours: `.gitignore` and
+`Tools/check_fab.py` keep it out of git. Only their parent material,
+`/Game/Nature/M_PineImpostor` (our own shader code and engine textures), is committed.
+`build_nature.sh` and `build_tetons.sh` run the bake first when a mesh has no impostor yet
+(about 30 s per mesh plus the editor start). A checkout with the pack but no bake builds
+the far pines as billboards; a map built with impostors needs them baked in that checkout
+(run `Tools/bake_impostors.sh` once), or the pines past 55 m and their HLODs do not show.
+
 The Launcher puts packs at the top of `Content/` and keeps its own copy of every
 download in `~/Library/Application Support/com.epicgames.eglv2/FabLibrary/`. Unreal
 uses only the copy in `Content/`. These folders are git-ignored (see *Keeping Fab

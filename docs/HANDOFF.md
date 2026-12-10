@@ -1,4 +1,4 @@
-# Handoff — 2026-12-09
+# Handoff — 2026-12-10
 
 Started on a Windows box (UE 5.8.4, RTX GPU). Work now continues on the user's
 Mac (Apple M5 Max), their primary machine: it builds and runs there on Metal SM6
@@ -66,7 +66,7 @@ input assets.
 - Shutter: left click or Enter. Photos are PNGs saved to `~/Pictures/Wilderness`
   (on Windows, `%USERPROFILE%\Pictures\Wilderness`).
 - Map (**M**, or the gamepad's View / Back button): a full-screen map that pauses the game;
-  choose a point to go there (see *In-game map*).
+  choose a point to go there, behind a short fade to black (see *In-game map*).
 - Safety nets:
   - The player is held in place until ground exists under the spawn point.
   - Falling below Z −500 m re-settles you on the ground (or, over a lake, at its surface).
@@ -81,11 +81,16 @@ input assets.
 | `-ViewDrop` | With `-ViewFrom`: fall from there instead, for example into a lake to check swimming. |
 | `-ViewWalk=S` | With `-ViewDrop`: once on the ground, walk forward for S seconds (for photos taken while or after the camera moves). |
 | `-MapOpen=S` | Open the map S game seconds after start (with `-AutoPhoto` at a later delay, the photo shows it). |
-| `-MapTeleport=X,Y` | At `-MapTeleportAt=S` (default 8) open the map, put its cursor on world X, Y (cm) and confirm: the same code as a click. Logs `Wilderness: teleport ...` (where it landed and why: at the point, moved N m, or the fallback) and, once settled (3 s or more later), `Wilderness: teleport result ...` with the distance from the chosen point, standing (floor slope) or swimming, and whether the capsule overlaps anything. Anything but two numbers logs an error and does not teleport. |
+| `-MapTeleport=X,Y` | At `-MapTeleportAt=S` (default 8) open the map, put its cursor on world X, Y (cm) and confirm: the same code as a click. Logs `Wilderness: teleport ...` (where it landed and why: at the point, moved N m, or the fallback), the fade's `Wilderness: teleport fade: ...` lines (see *In-game map*) and, once settled and faded in (3 s or more later), `Wilderness: teleport result ...` with the distance from the chosen point, standing (floor slope) or swimming, and whether the capsule overlaps anything. Anything but two numbers logs an error and does not teleport. |
+| `-MapTeleport=X,Y;X,Y;...` | Several teleports in one run (quote the argument for the shell): each one second after the previous one's result, then the game quits 2 s after the last result. Logs `Wilderness: scripted teleport N of M ...` before each. |
+| `-MapTeleportGap=S` | With several points: confirm each S game seconds after the previous confirm instead, for example during the previous teleport's fade or hold. |
+| `-TeleportPhotos` | Take a photo when each teleport's fade-in ends, and on the first teleport also half-way through the fade-out and the fade-in. Combine with `-AutoPhoto -AutoPhotoDelay=900` so mouse movement over the window cannot turn the camera (the chain quits first). |
+| `-TeleportNotLoaded` | While a teleport fades, the streaming queries report "not loaded", so the hold runs into its timeout (`-SpawnWaitTimeout=s`, default 30). |
+| `-TeleportFadeRadius=cm` | The radius the fade waits for after the player is set down (default 30000, 300 m; at or below the hold's 5000 the extra wait is off). |
 | `-MapInputTest=mouse` or `=gamepad` | With `-MapTeleport`: reach the point through simulated input instead (see *In-game map*). Logs `Wilderness map input test (...): PASS/FAIL ...` per step and `N passed, M failed`. |
 | `-TeleportTraceMiss` | Treat every teleport's ground sweep as a miss, to test the fallback. |
 
-The map's test flags (`-MapOpen`, `-MapTeleport`, `-MapInputTest`, `-TeleportTraceMiss`) are compiled out of shipping builds.
+The map's test flags (`-MapOpen`, `-MapTeleport`, `-MapTeleportGap`, `-MapInputTest`, `-TeleportTraceMiss`, `-TeleportPhotos`, `-TeleportNotLoaded`, `-TeleportFadeRadius`) are compiled out of shipping builds.
 
 Useful views:
 
@@ -709,7 +714,8 @@ at spawn and after a fall out of the world, through `SettleOnGround`):
 5. If the nature cells within 50 m of the landing (tree and rock colliders) have not streamed in
    yet, the player stays there without gravity until they have, with the spawn's own wait and its
    30 s timeout, then `SettleOnGround` looks for the landing again (now with the colliders) and
-   sets them down. In the test runs this took 0.5–0.6 s.
+   sets them down. In the test runs this took 0.5–0.6 s (WILD-19) and 0.02–0.84 s over ten 13–17 km
+   teleports (WILD-20). The screen is black meanwhile (see *Teleport fade*).
 6. If the sweep finds nothing (ground not loaded), the player waits without gravity 1 m above the
    highest ground of that 160 m map cell (`DA_TetonMap`'s height grid, the highest heightmap
    sample in each 64 × 64 quad block), never inside the terrain; the streaming wait asks about the
@@ -765,8 +771,8 @@ shutter and unregistering the input guard.
   | Grand Teton face, 69°, 13 m from the summit | -579750, 655750 | not walkable; moved 12.0 m to a 50° spot (497 checked, 1 ms) | standing on 50°, 12.00 m off |
   | Grand Teton, 45° | -577250, 655750 | at the point, slope 45° | standing on 45°, 0.00 m off |
 
-  `-MapTeleport=12x,450000` logs `-MapTeleport=12x,450000 is not two numbers X,Y (world cm); no
-  teleport`.
+  `-MapTeleport=12x,450000` logs `-MapTeleport=12x,450000: 12x,450000 is not two numbers X,Y (world
+  cm); no teleport` (and `-MapTeleport=1,2;3` names `3`).
 - Input, simulated: `-MapTeleport=X,Y -MapInputTest=mouse` (M open; M held with repeats closes
   the map and it stays closed; M open; all focus cleared, the map takes it back; Escape close; M
   open; a double-click on the point teleports there and its second click is ignored, no photo) or
@@ -780,18 +786,114 @@ shutter and unregistering the input guard.
 - `-MapOpen=8 -MeasureFps=3 -AutoPhoto -AutoPhotoDelay=10` measures 3 s of the open map's
   frames (before this fix the measurement's world timer never fired while paused).
 
-**Left for WILD-20.** The wait for streamed ground turned out to be the spawn's wait, so the
-teleport already holds the player until the cells within 50 m have streamed in (step 5) or
-until there is ground at all (step 6). What is left:
+**Teleport fade (WILD-20).** A teleport from the map happens behind a fade to black
+(`AWildernessCharacter::StartTeleportFade`, `TickTeleportFade`; the camera manager's manual fade,
+`SetManualCameraFade`, set from the character's Tick):
 
-- A visible loading state: during the wait the player sees the destination without its trees
-  and rocks for about a second and only the debug line `Loading terrain...` if the trace missed.
-  A fade or keeping the map up (with "Loading...") until `bAwaitingGround` clears would hide it.
-- The wait radius is the spawn's 50 m (`SpawnStreamingRadius`): trees between 50 m and the
-  1.5 km loading range still pop in after landing (their HLOD shows until then).
-- After the 30 s timeout the player is set down wherever `FindLanding` finds, as at spawn; not
-  tested for teleports.
-- Teleporting while still held (twice within a second) restarts the wait; not tested.
+1. **Out.** On the confirm the map closes and the screen fades to black over 0.3 s
+   (`TeleportFadeOutSeconds`) at the old place. The player is not moved yet.
+2. **Black.** When it is black, `TravelTo` moves the player and the hold of steps 5 and 6 above
+   runs. The screen stays black until the player is set down, and then until the nature cells
+   within 300 m (`TeleportFadeStreamingRadius`) are activated too, at most 2 s more
+   (`TeleportFadeExtraWait`), so the trees just past the hold's 50 m do not pop in.
+3. **In.** It fades back in over 0.5 s (`TeleportFadeInSeconds`), so even a teleport that needs no
+   wait (a lake far from any tree) takes 0.8 s and looks deliberate.
+
+Details:
+
+- **Even fade.** The engine blends the overlay towards black in linear light: an amount A leaves
+  (1 − A)^(1/2.2) of the brightness on screen (a photo at A = 0.43 kept 78%), so a linear ramp
+  stayed bright and went dark only at the end. The character passes 1 − (1 − t)^2.2, so the
+  brightness on screen falls evenly (a photo at t = 0.36 kept 63%).
+- **Clock.** Real frame time (slomo does not stretch it), at most 0.1 s per frame
+  (`TeleportFadeMaxStep`), so a hitch cannot skip it. While the map pauses the game the fade stops
+  and keeps its amount; it goes on when the map closes.
+- **A second teleport** during the fade-out redirects it (only the new point is visited); while
+  black, it travels at once and restarts the hold; during the fade-in, it fades out again from
+  where it is.
+- **Never stuck black.** The hold ends by its own timeout (30 s, `-SpawnWaitTimeout`), and the
+  fade then comes back in. If the player is still held after 40 s black (`TeleportFadeMaxBlack`),
+  it fades in anyway with a warning. End play and unpossession clear the fade at once
+  (`ClearTeleportFade`). Only map teleports fade; the spawn and a fall out of the world do not.
+- **Log lines** (`LogTemp`): `Wilderness: teleport fade: confirmed ...` (with the fade's state when
+  a second teleport comes), `... fading in (<why>) after N s black; at <where>, movement M, ground
+  under the player (...); nature cells within 50 m loaded, within 300 m ..., within 1500 m ...`
+  and `... done ...; out N s, black N s (held for streaming N s, then N s more), in N s; N s from
+  the confirm (real seconds)`. `Wilderness: teleport result ...` now waits until the fade is over.
+
+**Tests** (logs and photos in `Saved/WILD-20/`, git-ignored). Ten teleports in one run, alternating
+between opposite sides of the map (13–17 km each; two forests, two Jackson Lake points, high
+meadow, sagebrush flats):
+
+    ... /Game/Maps/Tetons -game -RenderOffscreen -ResX=1920 -ResY=1080 "-MapTeleport=681800,-615700;-390400,733800;550000,-400000;-750000,0;750000,0;-595100,-575900;550000,550000;2500,-761700;0,750000;450500,-762000" -TeleportPhotos -AutoPhoto -AutoPhotoDelay=900 "-ExecCmds=r.SetRes 1920x1080w,r.VSync 0"
+
+| # | Point (X, Y cm) | What | Result | Held s | Black s (after set down) | Confirm to clear s |
+|---|---|---|---|---|---|---|
+| 1 | 681800, -615700 | lodgepole forest, NE | standing 8°, 0.00 m off | 0.30 | 0.30 (+0.00) | 2.32 (mid-fade photos) |
+| 2 | -390400, 733800 | spruce-fir, 2795 m, SW | standing 12°, 0.00 m | 0.84 | 1.60 (+0.76) | 2.41 |
+| 3 | 550000, -400000 | Jackson Lake, 36 m deep | swimming, eyes 20 cm above, 0.00 m | 0.02 | 0.02 (+0.00) | 0.90 |
+| 4 | -750000, 0 | alpine meadow, W | standing 7°, 0.00 m | 0.59 | 0.64 (+0.05) | 1.47 |
+| 5 | 750000, 0 | sagebrush, E | standing 1°, 0.00 m | 0.52 | 0.95 (+0.43) | 1.77 |
+| 6 | -595100, -575900 | lodgepole forest, NW | standing 14°, 0.00 m | 0.55 | 0.55 (+0.00) | 1.36 |
+| 7 | 550000, 550000 | sagebrush, SE | standing 0°, 0.00 m | 0.28 | 0.28 (+0.00) | 1.10 |
+| 8 | 2500, -761700 | sagebrush, N | standing 15°, 0.00 m | 0.43 | 0.43 (+0.00) | 1.25 |
+| 9 | 0, 750000 | sagebrush, S | standing 1°, 0.00 m | 0.57 | 0.71 (+0.14) | 1.53 |
+| 10 | 450500, -762000 | Jackson Lake, 5.5 m deep | swimming, eyes 20 cm above, 0.00 m | 0.02 | 0.02 (+0.00) | 0.84 |
+
+Every capsule was clear and every fade came back in with ground under the player and the cells
+within 50 m and 300 m activated; the cells within 1.5 km were all activated only at the second lake
+point. Out took 0.30–0.32 s and in 0.49–0.57 s, except the first teleport (1.39 s out, 0.62 s in),
+whose two mid-fade photos stalled frames. At both lake points the streaming queries reported the
+cells within 300 m activated after 0.02 s; probably no nature cell reaches those parts of the lake
+(not checked).
+
+**How long to stay black.** The same ten points with the extra wait off
+(`-TeleportFadeRadius=5000`) and at the whole loading range (`-TeleportFadeRadius=150000`), one run
+each, no photos:
+
+| Fade waits for | Extra black after set down | Confirm to clear, mean |
+|---|---|---|
+| 50 m (no extra wait) | 0 | 1.31 s |
+| 300 m (shipped) | 0–0.76 s, mean 0.14 s; 4 of 10 waited | 1.50 s (with photos) |
+| 1.5 km (the whole loading range) | 0–0.83 s, mean 0.42 s; 9 of 10 waited, none hit the 2 s limit | 1.65 s |
+
+300 m covers the trees that draw as full meshes (to 55 m) and the billboard band (to 120 m) with
+room to spare. Past that a cell not yet loaded shows its HLOD, whose merged billboards look much
+like the cell's own, so waiting for the whole range would add about 0.3 s per teleport for little
+change. Other jobs loaded this Mac during all runs, so the times are rough.
+
+Other paths:
+
+- **30 s timeout:** `-MapTeleport=800000,400000 -TeleportNotLoaded -TeleportPhotos -AutoPhoto
+  -AutoPhotoDelay=50`. The hold warned `... were not all activated after 30.1 s`, the player was
+  set down at the point, and the fade came in `(the hold timed out) after 30.09 s black`; standing,
+  0.00 m off, capsule clear.
+- **Black limit:** the same with `-SpawnWaitTimeout=60`: `still held after 40 s black; fading in
+  anyway`, fade-in with `the player is still held`. With the fade over, `-TeleportNotLoaded` no
+  longer applies, so the hold ended 0.6 s later and set the player down (standing, 0.00 m off).
+- **Second teleport while held:** `-MapTeleport=800000,400000;-750000,0 -MapTeleportGap=1.5
+  -TeleportNotLoaded -SpawnWaitTimeout=5`: the map opened over the black screen (game paused), the
+  confirm found the fade `black at 1.00` and travelled at once; one fade-in after the second
+  hold's 5 s timeout, one result, at the second point. With `-MapTeleportGap=0.5` and no forcing
+  the second confirm came 0.24 s into the first hold: the same, 1.60 s from that confirm to clear.
+- **Second teleport during the fade-out** (`-MapTeleportGap=0.15`): `fading out at 0.51 black;
+  redirecting the fade-out`; only the second point was visited. **During the fade-in**
+  (`-MapTeleportGap=2.5 -TeleportNotLoaded -SpawnWaitTimeout=2`): `fading in at 0.63 black;
+  fading out`, back to black in 0.13 s, then the second teleport as usual.
+- **End play while black** (`-TeleportNotLoaded -AutoPhoto -AutoPhotoDelay=10`): the photo at
+  10 s is black (every pixel 0) and the quit logs `teleport fade: cleared (end play) while black`.
+- `-MapInputTest=mouse` passed (10/10). `-MapInputTest=gamepad` failed at the stick step in this
+  session (cursor 6.0–7.7 km from the target after 30 s, three runs), also with the WILD-19 code
+  rebuilt unchanged, so the cause is not the fade; see *Known issues*.
+
+Photos: `chain_r300_01.png` (half-way through the first fade-out), `_02` (half-way through the
+first fade-in), `_03`–`_12` (each teleport just after its fade-in); `timeout30_*.png`;
+`endplay_black_01.png` (black during a hold).
+
+**Not done.** The fade waits only for World Partition cells, not for Nanite or texture streaming.
+The ten photos just after the fade-in show no blurred or missing trees, but a slower machine could
+still show the near detail sharpening after the fade. Not tested by hand with a real mouse or
+gamepad.
 
 ## Mac notes
 
@@ -1273,6 +1375,11 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 - **The Water plugin is Experimental** in UE 5.8.
 - **Small yellow-green blob in the water reflection** when swimming in Jenny
   Lake (the swimming view above, just below centre). Not investigated.
+- **The gamepad map input test fails at the stick step** (found in WILD-20). On 2026-12-10
+  `-MapInputTest=gamepad` left the cursor 6.0–7.7 km from the target after the 30 s steering
+  limit in three runs, the WILD-19 code rebuilt unchanged included; it passed (11/11) in the
+  WILD-19 run earlier the same day (`Saved/WILD-19/tp_input_gamepad.log`). The mouse test still passes. Not investigated; a guess is a real controller or
+  other input on this Mac sending its own left-stick values.
 
 ## Roadmap (agreed with the user, roughly in order)
 

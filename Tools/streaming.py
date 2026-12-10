@@ -54,17 +54,23 @@ def is_nature(actor):
 
 
 def hlod_use(comp):
-    """How a nature component goes into its cell's HLOD: "merge" for the billboards (they
-    start past the full trees), "instance" for meshes with no draw limit (the aspens: too
-    detailed to merge), None for the rest (colliders, and full trees with billboards,
-    saplings and rocks, which have all stopped drawing before the HLODs start)."""
+    """How a nature component goes into its cell's HLOD: "merge" for the billboards that
+    still draw where the HLODs take over (they have a near limit and end past
+    LOADING_RANGE_M), "instance" for meshes with no draw limit (the aspens: too detailed to
+    merge), None for the rest (colliders, and full trees with billboards, the billboards
+    drawn near without their top card, saplings and rocks, which have all stopped drawing
+    before the HLODs start)."""
     if not comp.get_editor_property("visible") or comp.get_editor_property("hidden_in_game"):
         return None
     if not isinstance(comp, unreal.InstancedStaticMeshComponent):
         return None
-    if comp.get_editor_property("instance_start_cull_distance") > 0:
-        return "merge"
-    if comp.get_editor_property("instance_end_cull_distance") == 0:
+    end = comp.get_editor_property("instance_end_cull_distance")
+    # The end limit also leaves out, on purpose, the "mid" billboards (FAR_THIN_KEEP < 1):
+    # they stop at build_nature.FAR_THIN_M (800 m), inside LOADING_RANGE_M, so merged they
+    # would put back in the HLODs the trees the cells have already stopped drawing.
+    if comp.get_editor_property("instance_min_draw_distance") > 0:
+        return "merge" if end == 0 or end > LOADING_RANGE_M * 100 else None
+    if end == 0:
         return "instance"
     return None
 

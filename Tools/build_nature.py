@@ -13,7 +13,10 @@ editor side turns each record into a mesh instance:
   get HLODs like any other actor.
 - Full-size instances pick among the kind's meshes at least SAPLING_MAX_M tall, saplings
   (role 1) among the shorter ones. Full-size trees of kinds with "far" meshes swap to the
-  far mesh of the nearest height beyond NEAR_END_M (scaled to the same height); saplings
+  far mesh of the nearest height, scaled to the same height, which draws from
+  BILLBOARD_START_M (the near mesh draws on under it out to NEAR_END_M); out to
+  TOP_CARD_M that billboard draws without its horizontal top card (a second component,
+  the "band"), since from the ground the card reads as a disc across the trunk; saplings
   stop drawing at SAPLING_END_M.
 - Collision (E5): visual meshes never collide. Kinds with "collision": true get a hidden
   cylinder per full-size instance instead: the trunk for trees, about 85% of the rock's
@@ -55,6 +58,18 @@ FIX_ROOT = "/Game/FabUsageFixes"
 # where instances stop drawing (0 = never), shadows, and the collider (trees: trunk
 # radius at scale 1 and height; rocks: fraction of the mesh bounds).
 NEAR_END_M = 55.0
+# The far meshes (billboards) start here, inside NEAR_END_M: with r.Nanite.MaxPixelsPerEdge=4
+# the near meshes lose most of their needles from about 20-25 m (Nanite simplifies the needle
+# cards away), and the billboards drawn over them fill the crowns out again while the near
+# meshes still give the trunks and branches. A clean switch at this distance looked flat.
+BILLBOARD_START_M = 20.0
+# Billboards nearer than this draw without their horizontal top card (TOP_CARD_SLOT), drawn
+# with HIDDEN_MATERIAL instead: seen from the ground it reads as a flat disc across the
+# trunk. Past it the card stays, so a forest seen from above still has crowns.
+TOP_CARD_M = 120.0
+TOP_CARD_SLOT = "Top_baked"
+# Our own material that draws nothing (masked, opacity 0); build_nature makes it.
+HIDDEN_MATERIAL = "/Game/Nature/M_HiddenCard"
 # Saplings stand under the canopy: they stop drawing here and get no far mesh.
 SAPLING_END_M = 35.0
 # Far meshes draw out to here: past the map's diagonal, so the whole map (in practice a
@@ -107,8 +122,57 @@ class MeshInfo:
             self.hi = (o.x + e.x, o.y + e.y, o.z + e.z)
         self.size = tuple(h - l for l, h in zip(self.lo, self.hi))
         self.materials = instancing_materials(self.asset) if fix_materials else []
+        # The material slot of a billboard's horizontal top card, or None.
+        self.top_slot = None
+        if isinstance(self.asset, unreal.StaticMesh):
+            self.top_slot = top_card_slot(
+                [str(m.material_slot_name) for m in self.asset.get_editor_property("static_materials")])
         self.centre = tuple((l + h) * 0.5 for l, h in zip(self.lo, self.hi))
         self.height = self.size[2]
+
+
+def top_card_slot(names):
+    """Index of the material slot named TOP_CARD_SLOT (any case) in names, or None."""
+    lower = [n.lower() for n in names]
+    return lower.index(TOP_CARD_SLOT.lower()) if TOP_CARD_SLOT.lower() in lower else None
+
+
+def is_band(comp):
+    """True for a band component: billboards drawn near without their top card."""
+    return (comp.get_editor_property("instance_min_draw_distance") == int(BILLBOARD_START_M * 100)
+            and comp.get_editor_property("instance_end_cull_distance") == int(TOP_CARD_M * 100))
+
+
+_hidden = []
+
+
+def hidden_material():
+    """HIDDEN_MATERIAL, made and saved if missing: masked with an opacity mask of 0, usable on
+    instanced and Nanite meshes, so a section drawn with it shows nothing."""
+    if _hidden:
+        return _hidden[0]
+    lib = unreal.EditorAssetLibrary
+    mat = unreal.load_asset(HIDDEN_MATERIAL) if lib.does_asset_exist(HIDDEN_MATERIAL) else None
+    if mat is None:
+        folder, name = HIDDEN_MATERIAL.rsplit("/", 1)
+        mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            name, folder, unreal.Material, unreal.MaterialFactoryNew())
+        if mat is None:
+            raise RuntimeError(f"could not create {HIDDEN_MATERIAL}")
+        mel = unreal.MaterialEditingLibrary
+        mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+        mat.set_editor_property("two_sided", True)
+        zero = mel.create_material_expression(mat, unreal.MaterialExpressionConstant, -300, 0)
+        zero.set_editor_property("r", 0.0)
+        mel.connect_material_property(zero, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+        for usage in (unreal.MaterialUsage.MATUSAGE_INSTANCED_STATIC_MESHES, unreal.MaterialUsage.MATUSAGE_NANITE):
+            mel.set_material_usage(mat, usage)
+        mel.recompile_material(mat)
+        if not lib.save_loaded_asset(mat, False):
+            raise RuntimeError(f"could not save {HIDDEN_MATERIAL}")
+        log(f"made {HIDDEN_MATERIAL}")
+    _hidden.append(mat)
+    return mat
 
 
 def fixed_material(mat):
@@ -220,6 +284,13 @@ class Meshes:
             else:
                 full, small = near, near
             far = [m for m in (MeshInfo(p, fix_materials) for p in found[name]["far"]) if m.asset is not None]
+            for m in far:
+                if m.top_slot is None:
+                    # Then that billboard has no band and draws whole from BILLBOARD_START_M,
+                    # so its top card (if it has one under another name) shows as a disc.
+                    unreal.log_warning(f"Wilderness nature: WARNING {name}: far mesh {m.path} has no "
+                                       f"'{TOP_CARD_SLOT}' material slot; its top card is not hidden "
+                                       f"within {TOP_CARD_M:.0f} m")
             self.kinds[name] = (full, small, far)
             log(f"{name}: {len(full)} full-size, {len(small)} sapling, {len(far)} far meshes")
         self.by_path = {m.path: (k, m) for k, v in self.kinds.items() for group in v for m in group}
@@ -230,8 +301,9 @@ def cell_of(x, y):
 
 
 def gather(placement, meshes, region):
-    """{cell: {("near" | "sapling" | "far" | "mid" | "collider", mesh path): [transforms]}} (a
-    collider group holds the colliders of that near mesh's instances), the number of
+    """{cell: {("near" | "sapling" | "band" | "far" | "mid" | "collider", mesh path): [transforms]}}
+    (a collider group holds the colliders of that near mesh's instances; a band group the
+    same billboards as the far group, drawn nearer without their top card), the number of
     instances of each kind, and {(cell, mesh path): [ground point of each collider]}."""
     cells = {}
     counts = {}
@@ -257,9 +329,12 @@ def gather(placement, meshes, region):
             if far and role == 0:
                 f = min(far, key=lambda m: abs(m.height - mesh.height))
                 fs = s * mesh.height / f.height
+                t = transform((x, y, z), q, (fs, fs, fs))
+                if f.top_slot is not None:
+                    groups.setdefault(("band", f.path), []).append(t)
                 # Past FAR_THIN_M only every few billboards still draws (a fixed pick by position).
                 what = "far" if thin_keep(x, y) else "mid"
-                groups.setdefault((what, f.path), []).append(transform((x, y, z), q, (fs, fs, fs)))
+                groups.setdefault((what, f.path), []).append(t)
             if role == 0 and meshes.table[name]["collision"]:
                 # One collider component per visual mesh, so it can be paired with that
                 # mesh's component (see UWildernessNatureCollision).
@@ -306,24 +381,34 @@ def configure(comp, what, settings, mesh_info, has_far):
             comp.set_material(slot, mat)
     comp.set_editor_property("cast_shadow", settings["shadow"])
     end_m = NEAR_END_M if what == "near" and has_far else settings["cull_m"]
+    start_m = 0
+    if what == "band":
+        comp.set_material(mesh_info.top_slot, hidden_material())
+        start_m, end_m = BILLBOARD_START_M, TOP_CARD_M
+        # The far component already puts the same trees into ray tracing and the distance
+        # fields. The band keeps cast_shadow: shadows follow the draw distances, and the far
+        # component casts none nearer than TOP_CARD_M.
+        comp.set_editor_property("visible_in_ray_tracing", False)
+        comp.set_editor_property("affect_distance_field_lighting", False)
     if what in ("far", "mid"):
-        # Both the HISM and the Nanite proxies ignore the start distance unless an end
+        # Both the HISM and the Nanite proxies ignore the draw distances unless an end
         # distance is set too, so far meshes would also draw up close.
         end_m = FAR_END_M if what == "far" else FAR_THIN_M
+        start_m = BILLBOARD_START_M if mesh_info.top_slot is None else TOP_CARD_M
     if what == "sapling":
         end_m = SAPLING_END_M
-    start_m = NEAR_END_M if what in ("far", "mid") else 0
     if end_m > 0:
         # The whole component stops drawing once its cell is out of reach, so the renderer
         # does not have to cull its instances one by one (the bounds are the cell's).
         comp.set_cull_distance((end_m + CELL_M * 0.75) * 100)
+    # The near limit is the min draw distance. An instanced static mesh's "start cull
+    # distance" is where instances begin to fade out, not where they begin to draw; set to
+    # NEAR_END_M it left every billboard drawing from 0 m, so each near pine showed its
+    # billboard's horizontal top card as a disc halfway up the trunk (WILD-21).
+    comp.set_editor_property("instance_min_draw_distance", int(start_m * 100))
+    comp.set_editor_property("instance_end_cull_distance", int(end_m * 100))
     if isinstance(comp, unreal.InstancedStaticMeshComponent):
-        comp.set_editor_property("instance_start_cull_distance", int(start_m * 100))
-        comp.set_editor_property("instance_end_cull_distance", int(end_m * 100))
         comp.set_editor_property("world_position_offset_disable_distance", int(WPO_DISABLE_M * 100))
-    else:
-        comp.set_editor_property("instance_min_draw_distance", int(start_m * 100))
-        comp.set_editor_property("instance_end_cull_distance", int(end_m * 100))
 
 
 # Package roots the builds write (the map, its external actors and objects, the terrain

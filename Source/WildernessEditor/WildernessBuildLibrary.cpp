@@ -575,7 +575,7 @@ UPrimitiveComponent* UWildernessBuildLibrary::AddMeshInstances(AActor* Actor, UO
 	if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Mesh))
 	{
 		// Always hierarchical: drawn without Nanite (a Nanite mesh with bDisallowNanite set), a plain
-		// instanced static mesh ignores the per-instance start and end cull distances (only the HISM
+		// instanced static mesh ignores the per-instance min draw and end cull distances (only the HISM
 		// and Nanite scene proxies apply them), and non-Nanite meshes need the hierarchy for LOD.
 		UHierarchicalInstancedStaticMeshComponent* Component =
 			NewObject<UHierarchicalInstancedStaticMeshComponent>(Actor, Name, RF_Transactional);

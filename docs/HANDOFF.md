@@ -235,8 +235,22 @@ Each cell therefore carries a `UWildernessNatureCollision` component
 its visual mesh's component and, at BeginPlay (so also for cells streamed in later), turns
 off the colliders whose mesh did not load.
 
-**Near and far.** Full-size pines (and the spruce that use them) switch to the pack's
-billboard meshes beyond `NEAR_END_M` (55 m); saplings of tree kinds stop drawing at
+**Near and far.** Full-size pines (and the spruce that use them) draw the pack's
+billboard meshes from `BILLBOARD_START_M` (20 m) and their full meshes out to
+`NEAR_END_M` (55 m), so between 20 and 55 m both draw: with
+`r.Nanite.MaxPixelsPerEdge=4` the full meshes lose most of their needles from about
+20–25 m, and the billboards fill the crowns out again while the full meshes still give
+trunks and branches (WILD-21; a clean switch at 20 m looked flat). The near limit is the
+billboards' min draw distance (`instance_min_draw_distance`, not the start cull distance;
+see *Traps*). Out to `TOP_CARD_M` (120 m) each billboard draws from a second component
+(the "band") whose horizontal top card (material slot `Top_baked`) is drawn with our own
+invisible material `/Game/Nature/M_HiddenCard` (masked, opacity 0; `build_nature.py`
+makes it): from the ground that card reads as a flat disc across the trunk. Past 120 m
+the billboards keep it, so forest seen from above still has crowns. The band casts
+shadows but stays out of ray tracing and the distance fields, which the far component
+already covers; `build_nature.py` warns if a pine billboard has no `Top_baked` slot (its
+card would show again). Only the far component goes into the HLOD merge
+(`streaming.hlod_use`); saplings of tree kinds stop drawing at
 `SAPLING_END_M` (35 m) and get no billboard; boulders, scree and cliff rock stop at their
 `cull_m`. Every billboard draws until its cell streams out (`FAR_THIN_KEEP` = 1.0); before
 streaming (WILD-6) only 20% of them drew past `FAR_THIN_M` (800 m), picked by a hash of
@@ -562,9 +576,18 @@ clone; all worktrees of a clone share it):
   every nature mesh and fixes its materials before it opens the map (copies in
   `Content/FabUsageFixes/`, see FAB_ASSETS.md), and its wrappers start the editor on the
   small Wilderness map.
-- **Instanced cull distances** (WILD-6). The start cull distance does nothing unless an
-  end distance is set too, on both HISM and Nanite components, so the far billboards
-  drew right next to the camera; they now get an end distance past the map's diagonal.
+- **Instanced cull distances** (WILD-6, WILD-21). An instanced mesh's near limit is its
+  *min draw distance* (`InstanceMinDrawDistance`). Its *start cull distance* is where
+  instances begin to fade out, and the Nanite scene proxy does not read it at all (it keeps
+  only `MinDrawDistance` and `EndCullDistance`). Until WILD-21 the billboards had their
+  55 m in the start cull distance, so every billboard also drew from 0 m, inside each
+  near pine: its horizontal top card showed as a flat disc halfway up the trunk, and its
+  vertical cards made the near trees look flat. Both distances do nothing unless an end
+  distance is set too, so the billboards get one past the map's diagonal.
+  `streaming.hlod_use` picks the billboards for the HLOD merge by the same min draw
+  distance (and an end distance past `LOADING_RANGE_M`, which leaves out the band
+  billboards); with the wrong property it finds none, and the build makes only the 106
+  instancing HLODs instead of 223 (no far forest).
   A plain `UInstancedStaticMeshComponent` drawn without Nanite ignores both distances
   (only the HISM and Nanite scene proxies apply them), so `AddMeshInstances` always
   makes HISMs. Check a cull change with a photo: `ShowFlag.NaniteMeshes 0` in
@@ -580,6 +603,43 @@ clone; all worktrees of a clone share it):
 
 `Tools/view_check.sh` on the Apple M5 Max, rendered off-screen at 1920x1080 with vsync
 off. Average fps over 10 s.
+
+**Billboards no longer drawn inside the near pines (WILD-21, 2026-12-09).** Interleaved
+runs, the map before and after the rebuild swapped between runs, 15 s warm-up and 8 s
+measured, CSV median GPU time over the second half of each run; the 1-minute load was
+5–14 and other programs kept the GPU about 30% busy.
+
+| View | Before (GPU ms) | After (GPU ms) | fps before / after (means) |
+|---|---|---|---|
+| forest_edge | 14.45, 13.77, 14.19 (median 14.19) | 14.29, 13.30, 13.79 (median 13.79) | 65.7 / 64.9 |
+| sagebrush_flats | 12.93, 11.89, 12.53, 12.59, 12.34 (median 12.53) | 13.12, 12.20, 12.96, 13.34, 12.77 (median 12.96) | 62.3 / 61.0 |
+
+forest_edge has no tree within 50 m, and its GPU time fell by 0.2–0.5 ms in each pair.
+sagebrush_flats looks into the trees at 14–55 m, and its GPU time rose by 0.2–0.75 ms in
+each of the five pairs (median 0.4 ms). Why is not measured; one guess is that the
+billboard cards in front used to hide more of the foliage behind them.
+
+**Billboards from 20 m, top cards hidden to 120 m, against `MaxPixelsPerEdge` 2 and 3
+(WILD-21, 2026-12-09).** The fix above left the pines at 25–55 m bare (see *Known
+issues*). Interleaved runs as above, three rounds of four maps: the map before WILD-21;
+the map as built now; and, for the two `MaxPixelsPerEdge` options, a map with billboards
+from 55 m (top cards hidden to 120 m) run with `r.Nanite.MaxPixelsPerEdge` 2 or 3. GitHub
+Actions runners on the same machine kept the 1-minute load at 4–36, so whole rounds moved
+by up to 3 ms together; compare within a round.
+
+| View | Round | Before WILD-21 | Now | Billboards from 55 m, MPPE 2 | MPPE 3 |
+|---|---|---|---|---|---|
+| forest_edge | 1 | 16.42 | 15.82 | 16.73 | 17.17 |
+| forest_edge | 2 | 17.69 | 16.91 | 17.44 | 16.87 |
+| forest_edge | 3 | 13.47 | 13.42 | 14.74 | 14.00 |
+| sagebrush_flats | 1 | 14.44 | 13.60 | 15.98 | 15.73 |
+| sagebrush_flats | 2 | 15.01 | 14.53 | 14.46 | 14.80 |
+| sagebrush_flats | 3 | 11.90 | 10.67 | 12.31 | 12.30 |
+
+(GPU ms, CSV median over the second half of each run.) The map as built now was faster
+than the map before WILD-21 in all six pairs (0.05–1.23 ms; the billboards used to draw
+from 0 m). `MaxPixelsPerEdge` 2 was slower than now in five of six (−0.07 to +2.38 ms) and its
+pines still looked thinner at sagebrush_flats; 3 left them mostly bare.
 
 **After the exposure setting reached `[SystemSettings]` (WILD-5 review, 2026-12-09), two
 runs: not met.** Until this fix `r.AutoExposure.IgnoreMaterials=1` sat under the wrong
@@ -826,9 +886,19 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
   scaled down; a real sagebrush (Artemisia) model would look better.
 - **Ground cover from the air.** Grass stops at 50 m and sagebrush at 100 m, so from a
   high view the flats are the textured ground only.
-- **Billboard top cards.** The lodgepole billboards include a horizontal card; from the
-  ground, trees just past 55 m (where the billboards take over) sometimes show it as a
-  flat plate in the crown. A longer `NEAR_END_M` hides it but costs frame time.
+- **Billboard top cards.** The lodgepole billboards include a horizontal card about halfway
+  up the tree. Since WILD-21 it is hidden within 120 m (`TOP_CARD_M`); past that it can
+  still show from the ground as a thin plate a few pixels across.
+- **Near pines thin out from about 20–25 m.** With `r.Nanite.MaxPixelsPerEdge=4` Nanite
+  simplifies most of the pines' needle cards away from about 20–25 m, so on their own the
+  full meshes there show trunks and branches with few needles. Since WILD-21 the
+  billboards draw from 20 m over them and fill the crowns (see *Near and far*); the
+  billboards' vertical cards read flatter than real needles. Tried and not used:
+  `MaxPixelsPerEdge` 2 (slower and still thinner, see *Frame rate*) and 3 (mostly bare);
+  Nanite "Preserve Area" on local copies of the meshes (dark flaps from the branch tips,
+  about 4 fps lower at sagebrush_flats); "Voxelize" (needs `r.Nanite.AllowVoxels=1` and
+  the pack's materials resaved with the voxel usage; rendered the crowns black); a clean
+  switch to billboards at 20 m (flat cut-out trees from 20 m).
 - **Far forest is billboards.** Past 1.5 km the forest is the cells' merged billboards
   (HLODs), so the same cards show from every side; at that distance a tree is a few pixels.
 - **Engelmann spruce looks like lodgepole pine** until a static spruce pack is added.

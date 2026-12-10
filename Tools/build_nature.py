@@ -307,7 +307,7 @@ def configure(comp, what, settings, mesh_info, has_far):
     comp.set_editor_property("cast_shadow", settings["shadow"])
     end_m = NEAR_END_M if what == "near" and has_far else settings["cull_m"]
     if what in ("far", "mid"):
-        # Both the HISM and the Nanite proxies ignore the start distance unless an end
+        # Both the HISM and the Nanite proxies ignore the draw distances unless an end
         # distance is set too, so far meshes would also draw up close.
         end_m = FAR_END_M if what == "far" else FAR_THIN_M
     if what == "sapling":
@@ -317,13 +317,14 @@ def configure(comp, what, settings, mesh_info, has_far):
         # The whole component stops drawing once its cell is out of reach, so the renderer
         # does not have to cull its instances one by one (the bounds are the cell's).
         comp.set_cull_distance((end_m + CELL_M * 0.75) * 100)
+    # The near limit is the min draw distance. An instanced static mesh's "start cull
+    # distance" is where instances begin to fade out, not where they begin to draw; set to
+    # NEAR_END_M it left every billboard drawing from 0 m, so each near pine showed its
+    # billboard's horizontal top card as a disc halfway up the trunk (WILD-21).
+    comp.set_editor_property("instance_min_draw_distance", int(start_m * 100))
+    comp.set_editor_property("instance_end_cull_distance", int(end_m * 100))
     if isinstance(comp, unreal.InstancedStaticMeshComponent):
-        comp.set_editor_property("instance_start_cull_distance", int(start_m * 100))
-        comp.set_editor_property("instance_end_cull_distance", int(end_m * 100))
         comp.set_editor_property("world_position_offset_disable_distance", int(WPO_DISABLE_M * 100))
-    else:
-        comp.set_editor_property("instance_min_draw_distance", int(start_m * 100))
-        comp.set_editor_property("instance_end_cull_distance", int(end_m * 100))
 
 
 # Package roots the builds write (the map, its external actors and objects, the terrain

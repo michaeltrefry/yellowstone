@@ -62,7 +62,7 @@ def hlod_use(comp):
         return None
     if not isinstance(comp, unreal.InstancedStaticMeshComponent):
         return None
-    if comp.get_editor_property("instance_start_cull_distance") > 0:
+    if comp.get_editor_property("instance_min_draw_distance") > 0:
         return "merge"
     if comp.get_editor_property("instance_end_cull_distance") == 0:
         return "instance"

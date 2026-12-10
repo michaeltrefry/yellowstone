@@ -460,9 +460,11 @@ need no edits.
 **How it works.** `UWildernessCloudShadows` (`Source/Wilderness/WildernessCloudShadows.*`)
 is a world subsystem in game and PIE worlds.
 
-1. At BeginPlay it finds the atmosphere sun and the volumetric cloud. It copies the cloud
-   material's layout, noise, wind, coverage and density parameters and textures into a
-   dynamic instance of `/Game/Terrain/M_CloudShadowMap`.
+1. At BeginPlay it finds the sun (atmosphere sun light 0) and the volumetric cloud. It
+   copies the cloud material's layout, noise, wind, coverage and density parameters and
+   textures into a dynamic instance of `/Game/Terrain/M_CloudShadowMap`. If either is
+   missing, or goes away later (streamed out), the shadows turn off and it looks again
+   about once a second.
 2. Every 0.1 game seconds it draws that material into a 512 x 512 render target
    (RGBA16f). The target covers 40 km x 40 km of the plane Z = 0, in sun-ray space: each
    texel holds the light that gets through the cloud layer along one sun ray, from a
@@ -475,11 +477,13 @@ is a world subsystem in game and PIE worlds.
    shadow over the outer 10% of the window.
 
 `Tools/build_cloud_shadows.py` (or `.sh`, about 35 s) builds both materials;
-`build_tetons.py` calls it. The cloud material's density formula is copied by hand into
+`build_tetons.py` calls it. The game loads both by path, so `Config/DefaultGame.ini`
+always cooks `/Game/Terrain` for packaged builds. The cloud material's density formula is copied by hand into
 `CLOUD_HLSL` there: if the sky's cloud material changes, change that too.
 
 **Off switch.** The console variable `wild.CloudShadows` (default 1). Set it to 0, live or
-in `-ExecCmds`, and the sun loses its light function. Use it for A/B runs, for example
+in `-ExecCmds`, and the sun loses its light function and gets its own light-function
+fade distance and disabled brightness back. Use it for A/B runs, for example
 `EXTRA_CMDS='wild.CloudShadows 0' Tools/view_check.sh sagebrush_flats`.
 
 **Cost.** Interleaved CSV runs at sagebrush_flats, 5 pairs each, 8 s measured after 15 s

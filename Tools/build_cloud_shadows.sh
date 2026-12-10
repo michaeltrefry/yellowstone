@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Rebuild the cloud-shadow materials (WILD-16): /Game/Terrain/M_CloudShadowMap and
 # M_CloudShadowLight, made by Tools/build_cloud_shadows.py. No map changes; the game finds them
-# by path (UWildernessCloudShadows). About 1 min.
+# by path (UWildernessCloudShadows). About 35 s.
 set -e -o pipefail
 root=${0:A:h:h}
 engine=${UE_ROOT:-"/Users/Shared/Epic Games/UE_5.8"}

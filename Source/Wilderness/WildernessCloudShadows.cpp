@@ -41,18 +41,18 @@ bool UWildernessCloudShadows::ShouldCreateSubsystem(UObject* Outer) const
 		&& Super::ShouldCreateSubsystem(Outer);
 }
 
-void UWildernessCloudShadows::OnWorldBeginPlay(UWorld& InWorld)
+bool UWildernessCloudShadows::FindSunAndClouds(UWorld& World)
 {
-	Super::OnWorldBeginPlay(InWorld);
-
-	for (TActorIterator<AActor> It(&InWorld); It && (!Sun || !Clouds); ++It)
+	Sun = nullptr;
+	Clouds = nullptr;
+	for (TActorIterator<AActor> It(&World); It && (!Sun || !Clouds); ++It)
 	{
 		if (!Sun)
 		{
 			TInlineComponentArray<UDirectionalLightComponent*> Lights(*It);
 			for (UDirectionalLightComponent* Light : Lights)
 			{
-				if (Light->IsUsedAsAtmosphereSunLight())
+				if (Light->IsUsedAsAtmosphereSunLight() && Light->GetAtmosphereSunLightIndex() == 0)
 				{
 					Sun = Light;
 					break;
@@ -64,15 +64,19 @@ void UWildernessCloudShadows::OnWorldBeginPlay(UWorld& InWorld)
 			Clouds = It->FindComponentByClass<UVolumetricCloudComponent>();
 		}
 	}
+	return Sun && Clouds && Clouds->GetMaterial();
+}
+
+void UWildernessCloudShadows::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+
 	UMaterialInterface* MapBase = LoadObject<UMaterialInterface>(nullptr, MapMaterialPath);
 	UMaterialInterface* LightBase = LoadObject<UMaterialInterface>(nullptr, LightMaterialPath);
-	if (!Sun || !Clouds || !Clouds->GetMaterial() || !MapBase || !LightBase)
+	if (!MapBase || !LightBase)
 	{
 		UE_LOG(LogWildernessCloudShadows, Display,
-			TEXT("Wilderness cloud shadows: off (sun %s, clouds %s, materials %s; run Tools/build_cloud_shadows.sh)"),
-			Sun ? TEXT("found") : TEXT("missing"), Clouds && Clouds->GetMaterial() ? TEXT("found") : TEXT("missing"),
-			MapBase && LightBase ? TEXT("found") : TEXT("missing"));
-		Sun = nullptr;
+			TEXT("Wilderness cloud shadows: off (materials missing; run Tools/build_cloud_shadows.sh)"));
 		return;
 	}
 
@@ -81,6 +85,13 @@ void UWildernessCloudShadows::OnWorldBeginPlay(UWorld& InWorld)
 	MapMaterial = UMaterialInstanceDynamic::Create(MapBase, this);
 	LightMaterial = UMaterialInstanceDynamic::Create(LightBase, this);
 	LightMaterial->SetTextureParameterValue(TEXT("ShadowMap"), ShadowMap);
+	if (!FindSunAndClouds(InWorld))
+	{
+		// Tick keeps looking, in case they stream in later.
+		UE_LOG(LogWildernessCloudShadows, Display, TEXT("Wilderness cloud shadows: waiting (sun %s, clouds %s)"),
+			Sun ? TEXT("found") : TEXT("missing"), Clouds && Clouds->GetMaterial() ? TEXT("found") : TEXT("missing"));
+		return;
+	}
 	CopyCloudParameters();
 	UE_LOG(LogWildernessCloudShadows, Display,
 		TEXT("Wilderness cloud shadows: ready, %d x %d texels over %.0f km, clouds' material %s, layer %.1f-%.1f km"),
@@ -143,6 +154,8 @@ void UWildernessCloudShadows::SetEnabled(bool bOn)
 	bEnabled = bOn;
 	if (bOn)
 	{
+		SavedFadeDistance = Sun->LightFunctionFadeDistance;
+		SavedDisabledBrightness = Sun->DisabledBrightness;
 		Sun->SetLightFunctionMaterial(LightMaterial);
 		// Defaults fade the light function out past 1 km and halve the sun where light
 		// functions are turned off; the shadows reach across the map, and off means off.
@@ -153,6 +166,8 @@ void UWildernessCloudShadows::SetEnabled(bool bOn)
 	else
 	{
 		Sun->SetLightFunctionMaterial(nullptr);
+		Sun->SetLightFunctionFadeDistance(SavedFadeDistance);
+		Sun->SetLightFunctionDisabledBrightness(SavedDisabledBrightness);
 	}
 	UE_LOG(LogWildernessCloudShadows, Display, TEXT("Wilderness cloud shadows: %s"), bOn ? TEXT("on") : TEXT("off"));
 }
@@ -160,6 +175,29 @@ void UWildernessCloudShadows::SetEnabled(bool bOn)
 void UWildernessCloudShadows::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+	UWorld* World = GetWorld();
+	const double Now = World->GetTimeSeconds();
+	if (!IsValid(Sun) || !IsValid(Clouds) || !Clouds->GetMaterial())
+	{
+		// Something went away. Take the shadows off a sun that is still there (only the clouds
+		// went); a sun that is gone took its light function with it.
+		if (bEnabled && IsValid(Sun))
+		{
+			SetEnabled(false);
+		}
+		bEnabled = false;
+		if (Now - LastFindTime < FindSeconds)
+		{
+			return;
+		}
+		LastFindTime = Now;
+		if (!FindSunAndClouds(*World))
+		{
+			return;
+		}
+		CopyCloudParameters();
+		UE_LOG(LogWildernessCloudShadows, Display, TEXT("Wilderness cloud shadows: found the sun and clouds"));
+	}
 	const bool bWant = CVarCloudShadows.GetValueOnGameThread() != 0;
 	if (bWant != bEnabled)
 	{
@@ -169,8 +207,6 @@ void UWildernessCloudShadows::Tick(float DeltaTime)
 	{
 		return;
 	}
-	UWorld* World = GetWorld();
-	const double Now = World->GetTimeSeconds();
 	if (Now - LastDrawTime < RedrawSeconds)
 	{
 		return;
@@ -212,5 +248,6 @@ TStatId UWildernessCloudShadows::GetStatId() const
 
 bool UWildernessCloudShadows::IsTickable() const
 {
-	return Sun != nullptr && MapMaterial != nullptr;
+	// Set up at BeginPlay; Tick looks for a sun or clouds that went away.
+	return MapMaterial != nullptr;
 }

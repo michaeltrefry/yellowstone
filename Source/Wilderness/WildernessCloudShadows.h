@@ -22,6 +22,9 @@ class UVolumetricCloudComponent;
  * WindowKm x WindowKm of the plane Z = 0 around the camera's sun ray, so the shadows follow
  * the player anywhere. Console variable wild.CloudShadows (1 on, 0 off) turns it off and on
  * while running; off removes the light function, for A/B runs.
+ *
+ * If the sun or the clouds go away mid-game (a streamed-out actor), the shadows turn off and the
+ * subsystem looks for them again about once a second.
  */
 UCLASS()
 class WILDERNESS_API UWildernessCloudShadows : public UTickableWorldSubsystem
@@ -43,7 +46,12 @@ public:
 	 *  2.4 m (a thirtieth of a texel) per redraw; drawing every frame cost about 0.3 ms. */
 	static constexpr double RedrawSeconds = 0.1;
 
+	/** Game seconds between searches for a sun or clouds that went missing. */
+	static constexpr double FindSeconds = 1.0;
+
 private:
+	/** Finds the sun (atmosphere sun light 0) and the clouds; true if both are there. */
+	bool FindSunAndClouds(UWorld& World);
 	void CopyCloudParameters();
 	void SetEnabled(bool bOn);
 
@@ -64,4 +72,9 @@ private:
 
 	bool bEnabled = false;
 	double LastDrawTime = -1.0e9;
+	double LastFindTime = -1.0e9;
+
+	/** The sun's own light-function settings, put back when the shadows turn off. */
+	float SavedFadeDistance = 0.0f;
+	float SavedDisabledBrightness = 0.0f;
 };

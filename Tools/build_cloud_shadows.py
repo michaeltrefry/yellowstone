@@ -5,7 +5,7 @@ on its own). Neither material depends on a map, so rebuilding them touches no ma
 
 What it makes (in /Game/Terrain, the project's own folder; both reference engine content only):
 - M_CloudShadowMap: an unlit material that the game draws into a 512 x 512 render target every
-  frame (UWildernessCloudShadows, Source/Wilderness/WildernessCloudShadows.cpp). Each texel is
+  0.1 s (UWildernessCloudShadows, Source/Wilderness/WildernessCloudShadows.cpp). Each texel is
   one sun ray, named by where it crosses the plane Z = 0; the material marches it through the
   cloud layer (CloudSteps altitudes) and writes the light that gets through, exp(-optical
   depth). The cloud density is the engine's own cloud material, m_SimpleVolumetricCloud,
@@ -144,6 +144,15 @@ def vector(mat, name, value, x, y):
     return e
 
 
+def engine_texture(path):
+    """An engine texture the materials need; raises if the engine moved it (load_asset gives None
+    and the material would compile but sample nothing)."""
+    tex = unreal.load_asset(path)
+    if tex is None:
+        raise RuntimeError(f"engine texture {path} not found")
+    return tex
+
+
 def texture(mat, name, tex, sampler_type, x, y, clamp=False):
     e = mel.create_material_expression(mat, unreal.MaterialExpressionTextureObjectParameter, x, y)
     e.set_editor_property("parameter_name", name)
@@ -211,11 +220,11 @@ def build_map_material():
         "Placement": vector(mat, "Layout_GlobalTexturePlacement", (0.0, 0.0, 0.0, 0.0), x, 1100),
         "Coverage": scalar(mat, "Cloud_GlobalCoverage", -0.2, x, 1200),
         "Density": scalar(mat, "Cloud_GlobalDensity", 0.008, x, 1300),
-        "Pattern": texture(mat, "Layout_CloudGlobalPattern", unreal.load_asset(f"{CLOUD_DIR}/T_CloudPattern"),
+        "Pattern": texture(mat, "Layout_CloudGlobalPattern", engine_texture(f"{CLOUD_DIR}/T_CloudPattern"),
                            st.SAMPLERTYPE_LINEAR_COLOR, x, 1400),
-        "Profile": texture(mat, "Layout_CloudHeightProfile", unreal.load_asset(f"{CLOUD_DIR}/T_Profile_08"),
+        "Profile": texture(mat, "Layout_CloudHeightProfile", engine_texture(f"{CLOUD_DIR}/T_Profile_08"),
                            st.SAMPLERTYPE_LINEAR_COLOR, x, 1500),
-        "Noise": texture(mat, "Noise_Texture3D", unreal.load_asset(f"{CLOUD_DIR}/VT_PerlinWorley_Balanced"),
+        "Noise": texture(mat, "Noise_Texture3D", engine_texture(f"{CLOUD_DIR}/VT_PerlinWorley_Balanced"),
                          st.SAMPLERTYPE_COLOR, x, 1600),
     }
     for name in ("Wind", "N1", "N2"):
@@ -233,7 +242,7 @@ def build_light_material():
     x = -900
     inputs = {
         "WorldPos": mel.create_material_expression(mat, unreal.MaterialExpressionWorldPosition, x, -300),
-        "ShadowMap": texture(mat, "ShadowMap", unreal.load_asset("/Engine/EngineResources/WhiteSquareTexture"),
+        "ShadowMap": texture(mat, "ShadowMap", engine_texture("/Engine/EngineResources/WhiteSquareTexture"),
                              unreal.MaterialSamplerType.SAMPLERTYPE_COLOR, x, -200, clamp=True),
         "Origin": vector(mat, "WindowOrigin", (0.0, 0.0, 0.0, 0.0), x, -100),
         "WindowSize": scalar(mat, "WindowSize", 4.0e6, x, 0),
@@ -252,5 +261,13 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
-    unreal.WildernessBuildLibrary.quit_editor_now()
+    try:
+        build()
+    except Exception:
+        # Log it here: quitting below ends the process before the error would reach the log.
+        import traceback
+        unreal.log_error(traceback.format_exc())
+    finally:
+        # Quit even when build() fails, so build_cloud_shadows.sh does not wait on an open editor;
+        # the missing "built" line marks the failure.
+        unreal.WildernessBuildLibrary.quit_editor_now()

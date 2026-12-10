@@ -7,6 +7,7 @@
 #include "Engine/Engine.h"
 #include "Engine/LocalPlayer.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/Volume.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
@@ -418,9 +419,18 @@ double AWildernessCharacter::GroundBelow(const FVector& Location, FString& OutWh
 	const FVector Bottom(Location.X, Location.Y, -1000000.0);
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(SettleOnGround), false, this);
 	FHitResult Hit;
-	if (!GetWorld()->LineTraceSingleByObjectType(Hit, Top, Bottom, FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+	// Look through blocking volumes (the map-edge walls, WILD-18): they are not ground.
+	for (int32 Tries = 0;; ++Tries)
 	{
-		return NAN;
+		if (!GetWorld()->LineTraceSingleByObjectType(Hit, Top, Bottom, FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+		{
+			return NAN;
+		}
+		if (Tries >= 8 || !Cast<AVolume>(Hit.GetActor()))
+		{
+			break;
+		}
+		Params.AddIgnoredActor(Hit.GetActor());
 	}
 	OutWhat = Hit.GetActor() ? Hit.GetActor()->GetActorNameOrLabel() : FString(TEXT("?"));
 	return Hit.ImpactPoint.Z;

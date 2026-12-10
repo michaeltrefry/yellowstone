@@ -37,6 +37,31 @@ if ($LASTEXITCODE -ne 0) { throw "nature_placement.py failed" }
 & $python "$root\Tools\ground_cover.py" --snow
 if ($LASTEXITCODE -ne 0) { throw "ground_cover.py failed" }
 
+# The pines' impostors (WILD-23, Tools/bake_impostors.py; same as bake_impostors.sh), if not
+# baked yet; without them the far pines stay billboards. Set NATURE_IMPOSTORS=0 to skip.
+# It runs from -ExecCmds (scene captures of Nanite meshes need the editor to tick), so the
+# editor quits only from inside the script: a watchdog stops it after IMPOSTOR_TIMEOUT_S.
+if ($env:NATURE_IMPOSTORS -ne '0') {
+    $bakeLog = [System.IO.Path]::GetTempFileName()
+    $limit = if ($env:IMPOSTOR_TIMEOUT_S) { [int]$env:IMPOSTOR_TIMEOUT_S } else { 2400 }
+    $bake = Start-Process -FilePath $editor -PassThru -NoNewWindow -RedirectStandardOutput $bakeLog `
+        -ArgumentList @("`"$root\Wilderness.uproject`"", '/Game/Maps/Wilderness',
+            "`"-ExecCmds=py $root\Tools\bake_impostors.py`"",
+            '-unattended', '-nosplash', '-stdout', '-FullStdOutLogOutput')
+    $timedOut = -not $bake.WaitForExit($limit * 1000)
+    if ($timedOut) {
+        Write-Host "impostor bake: the editor still runs after $limit s; stopping it"
+        Stop-Process -Id $bake.Id -Force -ErrorAction SilentlyContinue
+    }
+    $bakeLines = Get-Content $bakeLog
+    $bakeLines | Select-String -Pattern 'LogPython: Error|Wilderness impostors: |Traceback|Error: ' |
+        ForEach-Object { $_.Line -replace '^\[[^\]]+\]\[[^\]]+\]', '' }
+    if ($timedOut -or -not ($bakeLines -match 'Wilderness impostors: done')) {
+        Write-Host "impostor bake failed; far pines stay billboards"
+    }
+    Remove-Item $bakeLog -ErrorAction SilentlyContinue
+}
+
 $built = $false
 & $editor "$root\Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root\Tools\build_tetons.py" `
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |

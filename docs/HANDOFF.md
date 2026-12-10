@@ -1262,8 +1262,8 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
   rate*), mostly Nanite rasterising the masked quads. They are out of ray tracing and the
   distance fields, so Lumen's hardware rays no longer hit the far pines (no visible change
   in the photos). A checkout that has the pack but has not run `Tools/bake_impostors.sh`
-  shows no pines past 55 m in a map built with impostors. `build_tetons.ps1` (Windows) does
-  not run the bake; its maps get billboards.
+  shows no pines past 55 m in a map built with impostors. `build_tetons.ps1` (Windows) runs
+  the same bake with the same timeout, but that path is untested: no Windows machine has run it.
 - **Near pines thin out from about 20–25 m.** With `r.Nanite.MaxPixelsPerEdge=4` Nanite
   simplifies most of the pines' needle cards away from about 20–25 m, so on their own the
   full meshes there show trunks and branches with few needles. Since WILD-21 the

@@ -109,6 +109,7 @@ Useful views:
 | `Tools/build_ground.py` + `build_ground.sh` | The terrain material (with the close-up relief), its instance, the ground maps' textures, the landscape grass types and Nanite on the landscape (called by `build_tetons.py`; the .sh rebuilds only the ground of a saved map, about 4 min for the Tetons, 6 min when it also builds the landscape's Nanite meshes, 1 min for the test map). |
 | `Tools/build_nature.py` + `build_nature.sh` | Builds the forests and rocks into the open map from `placement.bin` (called by `build_tetons.py`; the .sh rebuilds only the nature of the saved map, about 3 min). |
 | `Tools/build_cloud_shadows.py` + `build_cloud_shadows.sh` | The two cloud-shadow materials, `/Game/Terrain/M_CloudShadowMap` and `M_CloudShadowLight` (called by `build_tetons.py`; the .sh rebuilds only them, about 35 s). See *Cloud shadows*. |
+| `Tools/bake_impostors.py` + `bake_impostors.sh` | Bakes the pines' octahedral impostors into `Content/FabImpostors/` (git-ignored) and makes their parent material `/Game/Nature/M_PineImpostor` (WILD-23; see *Pine impostors*). Runs from `-ExecCmds` with a tick callback, not `-ExecutePythonScript` (see *Traps*). Tests: `python3 Tools/test_bake_impostors.py`. |
 | `Tools/check_nature.py` + `check_nature.sh` | Read-only check of the saved map's forests and rocks: counts, collision test, lake count. |
 | `Tools/streaming.py` + `streaming.sh` | World Partition streaming setup (grid, loading range, HLOD layer, which actors stream). `build_tetons.py` and `build_nature.py` call it; the .sh applies it to a saved map without rebuilding. See *Streaming and HLODs*. |
 | `Tools/build_hlods.sh` | Builds the map's HLODs locally (about 4 min). Run after every map or nature build, and once in a fresh clone. `build_tetons.sh` / `.ps1` run it at the end. |
@@ -251,7 +252,9 @@ see *Traps*). Out to `TOP_CARD_M` (120 m) each billboard draws from a second com
 (the "band") whose horizontal top card (material slot `Top_baked`) is drawn with our own
 invisible material `/Game/Nature/M_HiddenCard` (masked, opacity 0; `build_nature.py`
 makes it): from the ground that card reads as a flat disc across the trunk. Past 120 m
-the billboards keep it, so forest seen from above still has crowns. The band casts
+the billboards keep it. Where an impostor of the near mesh is baked (see *Pine impostors*
+below, WILD-23), the impostor replaces the far billboard from `IMPOSTOR_START_M` (55 m)
+and the band (the "cards" component) stops there too. The band casts
 shadows but stays out of ray tracing and the distance fields, which the far component
 already covers; `build_nature.py` warns if a pine billboard has no `Top_baked` slot (its
 card would show again). Only the far component goes into the HLOD merge
@@ -267,6 +270,48 @@ and billboards are Nanite meshes; the Granite Formations rocks are not (the pack
 off), which works because their components are hierarchical. `Config/DefaultEngine.ini` sets `r.Nanite.MaxPixelsPerEdge=4` (default 1): the
 dense pine foliage within 70 m (the near range when measured) cost about 13 ms per frame at the default and about 3 ms
 at 4; needles read slightly lighter.
+
+**Pine impostors (WILD-23).** From a hillside or a summit the billboards' crossed cards
+read as flat green paper lying at angles. Past 55 m each full-size pine now draws as an
+octahedral impostor: one quad whose material shows the real mesh as seen from the camera's
+direction. `Tools/bake_impostors.sh` (an editor run, about 30 s per mesh) renders each of the
+five full-size lodgepole meshes from 144 directions on a hemi-octahedral 12 × 12 grid (horizon
+to straight down) into `Content/FabImpostors/<mesh>/`: a 2048² colour texture (square root of
+the base colour), a 2048² texture with each picture's normal (RG) and coverage (B), a quad mesh
+(Nanite, the tree's bounds, normal along the tree's local +Y) and a material instance. That
+folder is made from Fab meshes, so it is git-ignored (see [FAB_ASSETS.md](FAB_ASSETS.md));
+the parent material `/Game/Nature/M_PineImpostor` is our own and committed (the script makes
+it). `build_nature.sh` and `build_tetons.sh` run the bake first for meshes not baked yet;
+`IMPOSTOR_REBAKE=1` rebakes, `IMPOSTOR_MESHES=a,b` bakes only those, `IMPOSTOR_DEBUG=1` also
+writes the captures to `Saved/Impostors`. `NATURE_IMPOSTORS=0 Tools/build_nature.sh` builds
+the old billboards instead.
+
+- How the bake works: all 144 copies of the mesh stand in one grid, each turned so its view
+  direction faces one orthographic scene capture (8192², about 2 cm a pixel, so Nanite keeps
+  the needles; `r.Nanite.MaxPixelsPerEdge 1` during the bake), which renders base colour,
+  normals and depth in one go. A shader pass shrinks that to 2048², averaging the covered
+  pixels and spreading colour into the empty ones.
+- How it draws: the material's vertex stage (world position offset) finds the tree's centre
+  from the quad corner, turns the quad to face the camera (in a shadow view, the light), and
+  sizes it to the tree seen from that elevation, with a margin for perspective. The pixel
+  stage blends the three pictures nearest the view direction, each read where the view ray
+  crosses that picture's plane, and lights the result with the baked normals. The quad's
+  normal gives the tree's yaw, so the merged HLOD meshes (no instance transform) turn the
+  same way; there the tree's scale reads as 1 (see *Known issues*).
+- The impostor component: no world position offset cut-off (`world_position_offset_disable_distance`
+  stays 0), `ShadowCacheInvalidationBehavior` Rigid (the shadow faces the light, which does
+  not move), out of ray tracing and the distance fields (they would see the stored quad, a
+  flat card). It is the far component the HLODs merge (`streaming.hlod_use`), so the 223 HLODs
+  are merged impostors.
+- Checked against the full mesh (silhouettes from 18 directions, horizon to 60° down,
+  orthographic and perspective): overlap 0.70–0.94 of the union, against 0.35–0.64 for the
+  mirrored impostor, so the yaw and handedness are right. Patch coverage against the
+  billboards, seen from 20° down: 0.86 of the billboards' pixels at 300 m, 0.77–0.84 out to
+  the equivalent of 4.8 km.
+- Photos (`Saved/WILD23/`, not in git): `before_60m.png` / `after_60m.png` (60 m above the
+  stand at 574800,-24000, `-ViewFrom=574800,-24000,15395,-35,30`), `before_200m.png` /
+  `after_200m.png` (`29395,-40,30`), `before_1200m.png` / `after_1200m.png` (1.2 km up, the
+  HLOD range), and `before_` / `after_forest_edge.png` and `_sage.png` (sagebrush_flats).
 
 **Rerun and check.**
 
@@ -299,7 +344,7 @@ at 4; needles read slightly lighter.
 Partition grid to 1270 m cells (one per nature cell) loaded within 1.5 km of the player
 (`LOADING_RANGE_M`), and makes every other actor (terrain proxies, lakes, sky) always
 loaded. A cell past that range shows as its HLOD: one Nanite mesh merged from the cell's
-tree billboards, keeping their own materials, plus its aspens as instances (too detailed
+far trees (pine impostors since WILD-23, other kinds' billboards), keeping their own materials, plus its aspens as instances (too detailed
 to merge). Colliders, full-size trees, saplings and rocks are left out of the HLODs; they
 stop drawing well inside 1.5 km anyway. The HLOD layer is the map's own
 `Tetons_HLODLayer_Merged`, set to *Merged Mesh*; the HLOD grid uses 2540 m cells loaded
@@ -715,6 +760,33 @@ clone; all worktrees of a clone share it):
   renamed to the setup's name, every HLOD actor gets the invalid grid
   `MainPartition:MainPartition` ("has an invalid runtime grid" in the editor log) and never
   streams in, so the game shows no far forest though the build succeeded.
+- **Impostor bake (WILD-23).**
+  - Scene captures of Nanite meshes render nothing in a `-ExecutePythonScript` run (it runs
+    before the editor ticks). `bake_impostors.sh` runs the script with `-ExecCmds="py ..."`
+    and does the work from `unreal.register_slate_post_tick_callback`, capturing for 90
+    ticks before the kept capture. Saving textures can tick Slate from inside the callback;
+    the callback guards against running inside itself.
+  - Nanite simplifies the needles away when a tree is drawn small: a 256-pixel capture of a
+    20 m tree showed only the trunk. The bake captures at about 2 cm a pixel.
+  - A render target saved as a texture with sRGB on, or sRGB changed afterwards, trips
+    `MipView.GammaSpace == LayerData.SourceGammaSpace` and crashes the editor. The colour
+    atlas is linear and stores the square root of the base colour (the material squares it).
+  - `StaticMesh.build_from_static_mesh_descriptions` on a mesh that is already loaded and
+    built crashes ("A FRenderResource was deleted without being released first"); a rebake
+    deletes the quad mesh and makes it anew. `StaticMeshDescription.create_polygon` takes
+    no vertex list from Python: use `create_triangle`.
+  - The texture streamer judges the detail a mesh needs from its UVs, which on the quad span
+    the whole atlas while the material reads one picture of it: it kept the atlas at low
+    mips and the impostors faded out away from the editor camera. The atlases are
+    `never_stream` (about 56 MB for the five meshes).
+  - Averaged into small mips, a thin crown's coverage falls under the 0.5 cut-off: the far
+    forest thinned to nothing past about 2 km. The material reads at most mip 2
+    (`MAX_MIP`); the coverage texture also has `do_scale_mips_for_alpha_coverage` on its
+    blue channel.
+  - The material picks the mip from the view being drawn (`ResolvedView`), so shadow views
+    and scene captures use their own pixel size. An orthographic view (a directional
+    light's shadow) needs its own branch: its projection scale is not divided by distance.
+    Without the branch the impostors vanished from orthographic captures.
 - **`MaterialEditingLibrary.delete_all_material_expressions` leaves about half the nodes**
   (UE 5.8). Rebuilding a material with it piled up old nodes until it failed with "only one
   Landscape Grass node"; `build_ground.py` calls it until none are left.
@@ -785,9 +857,9 @@ clone; all worktrees of a clone share it):
   near pine: its horizontal top card showed as a flat disc halfway up the trunk, and its
   vertical cards made the near trees look flat. Both distances do nothing unless an end
   distance is set too, so the billboards get one past the map's diagonal.
-  `streaming.hlod_use` picks the billboards for the HLOD merge by the same min draw
-  distance (and an end distance past `LOADING_RANGE_M`, which leaves out the band
-  billboards); with the wrong property it finds none, and the build makes only the 106
+  `streaming.hlod_use` picks the far components (impostors since WILD-23, else billboards)
+  for the HLOD merge by the same min draw distance (and an end distance past
+  `LOADING_RANGE_M`, which leaves out the band billboards); with the wrong property it finds none, and the build makes only the 106
   instancing HLODs instead of 223 (no far forest).
   A plain `UInstancedStaticMeshComponent` drawn without Nanite ignores both distances
   (only the HISM and Nanite scene proxies apply them), so `AddMeshInstances` always
@@ -804,6 +876,22 @@ clone; all worktrees of a clone share it):
 
 `Tools/view_check.sh` on the Apple M5 Max, rendered off-screen at 1920x1080 with vsync
 off. Average fps over 10 s.
+
+**Pine impostors past 55 m (WILD-23, 2026-12-10).** Interleaved runs, the map before and
+after the rebuild swapped between runs, 15 s warm-up and 8 s measured, CSV median GPU time
+over the second half of each run; GitHub Actions jobs kept the 1-minute load at 14–23.
+
+| View | Before (GPU ms) | After (GPU ms) | Change of medians |
+|---|---|---|---|
+| sagebrush_flats | 13.56, 13.47, 13.35 (median 13.47) | 14.18, 14.39, 13.47 (median 14.18) | +0.71 ms |
+| forest_edge | 13.51, 13.57, 14.55 (median 13.57) | 14.20, 13.83, 14.17 (median 14.17) | +0.60 ms |
+
+One `stat gpu` run at sagebrush_flats each way put the rise in Nanite's visibility buffer
+(4.18 → 4.50 ms), Nanite's base pass (0.58 → 0.71 ms) and the shadow depths (0.63 → 0.76 ms):
+the impostor quads are masked, so Nanite rasterises them in its slower programmable path.
+alpine_lake (no pines in view) ran 63.6 / 38.7 fps with the old map and 58.8 / 65.2 fps
+with the new one in two interleaved pairs at load 14–25: the machine's load, not the map,
+set its frame rate that morning.
 
 **Billboards no longer drawn inside the near pines (WILD-21, 2026-12-09).** Interleaved
 runs, the map before and after the rebuild swapped between runs, 15 s warm-up and 8 s
@@ -1105,8 +1193,20 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
 - **Ground cover from the air.** Grass stops at 50 m and sagebrush at 100 m, so from a
   high view the flats are the textured ground only.
 - **Billboard top cards.** The lodgepole billboards include a horizontal card about halfway
-  up the tree. Since WILD-21 it is hidden within 120 m (`TOP_CARD_M`); past that it can
-  still show from the ground as a thin plate a few pixels across.
+  up the tree. Since WILD-21 it is hidden within 120 m (`TOP_CARD_M`). Since WILD-23 the
+  pines draw impostors past 55 m, so it shows only where no impostor is baked.
+- **Impostors (WILD-23).** Up close (55–100 m) an impostor's crown is a soft, even blob:
+  the pictures average the needles, so it lacks the gaps and dark depths of the real crown,
+  and it reads slightly greyer than the near meshes. In the merged HLODs (past 1.5 km) every
+  tree has scale 1 (the shader reads the scale from the instance transform, which a merged
+  mesh does not have), so spruce there are up to 31% smaller and pines up to 25% off, and a
+  tree's centre can sit up to 4 m off (about 2 pixels at that distance). The
+  impostors cost about 0.6–0.7 ms of GPU time at sagebrush_flats and forest_edge (*Frame
+  rate*), mostly Nanite rasterising the masked quads. They are out of ray tracing and the
+  distance fields, so Lumen's hardware rays no longer hit the far pines (no visible change
+  in the photos). A checkout that has the pack but has not run `Tools/bake_impostors.sh`
+  shows no pines past 55 m in a map built with impostors. `build_tetons.ps1` (Windows) does
+  not run the bake; its maps get billboards.
 - **Near pines thin out from about 20–25 m.** With `r.Nanite.MaxPixelsPerEdge=4` Nanite
   simplifies most of the pines' needle cards away from about 20–25 m, so on their own the
   full meshes there show trunks and branches with few needles. Since WILD-21 the
@@ -1117,8 +1217,8 @@ clouds over grand_teton_slope show slightly more grain (the lower sample cap).
   about 4 fps lower at sagebrush_flats); "Voxelize" (needs `r.Nanite.AllowVoxels=1` and
   the pack's materials resaved with the voxel usage; rendered the crowns black); a clean
   switch to billboards at 20 m (flat cut-out trees from 20 m).
-- **Far forest is billboards.** Past 1.5 km the forest is the cells' merged billboards
-  (HLODs), so the same cards show from every side; at that distance a tree is a few pixels.
+- **Far forest.** Past 1.5 km the forest is the cells' merged impostors (HLODs, WILD-23); at
+  that distance a tree is a few pixels.
 - **Engelmann spruce looks like lodgepole pine** until a static spruce pack is added.
 - **Photos.** Captures are at window resolution. A high-res option
   (`HighResShot`-style) is still to do.

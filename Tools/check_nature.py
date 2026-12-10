@@ -104,6 +104,7 @@ def main():
 
     sapling_paths = {m.path for k, (full, small, far) in meshes.kinds.items() if k in ("lodgepole_pine", "engelmann_spruce", "aspen") for m in small}
     far_paths = {m.path for (full, small, far) in meshes.kinds.values() for m in far}
+    far_paths |= {m.path for m in meshes.impostors.values()}  # the far meshes where baked (WILD-23)
     # Kinds can share meshes (engelmann_spruce uses the lodgepole meshes for now), and then
     # their instances share components: such instances are counted as "kind+kind".
     kinds_of = {}

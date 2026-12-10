@@ -87,7 +87,7 @@ class DrawDistances(unittest.TestCase):
 
     def component(self, what, kind="lodgepole_pine", has_far=True, top_slot=TOP_SLOT):
         comp = FakeISM()
-        info = mock.Mock(materials=[], top_slot=top_slot if what in ("band", "far", "mid") else None)
+        info = mock.Mock(materials=[], top_slot=top_slot if what in ("band", "cards", "far", "mid") else None)
         with mock.patch.object(bn.unreal, "InstancedStaticMeshComponent", FakeISM), \
                 mock.patch.object(bn, "hidden_material", return_value=HIDDEN):
             bn.configure(comp, what, bn.KIND_SETTINGS[kind], info, has_far)
@@ -97,6 +97,24 @@ class DrawDistances(unittest.TestCase):
         self.assertLessEqual(bn.BILLBOARD_START_M, bn.NEAR_END_M)
         self.assertLess(bn.NEAR_END_M, bn.TOP_CARD_M)
         self.assertLess(bn.TOP_CARD_M, bn.FAR_END_M)
+        self.assertLess(bn.BILLBOARD_START_M, bn.IMPOSTOR_START_M)
+        self.assertLessEqual(bn.IMPOSTOR_START_M, bn.NEAR_END_M)
+
+    def test_impostors_draw_from_their_start_to_the_far_end_and_always_turn(self):
+        comp = self.component("impostor")
+        self.assertEqual(comp.props["instance_min_draw_distance"], int(bn.IMPOSTOR_START_M * 100))
+        self.assertEqual(comp.props["instance_end_cull_distance"], int(bn.FAR_END_M * 100))
+        # The material turns the quads towards the viewer: no world position offset cut-off.
+        self.assertNotIn("world_position_offset_disable_distance", comp.props)
+        self.assertIs(comp.props["cast_shadow"], True)
+        self.assertIs(comp.props["visible_in_ray_tracing"], False)
+        self.assertIs(comp.props["affect_distance_field_lighting"], False)
+
+    def test_cards_hide_their_top_card_and_stop_where_impostors_start(self):
+        comp = self.component("cards")
+        self.assertEqual(comp.props["instance_min_draw_distance"], int(bn.BILLBOARD_START_M * 100))
+        self.assertEqual(comp.props["instance_end_cull_distance"], int(bn.IMPOSTOR_START_M * 100))
+        self.assertIs(comp.materials[TOP_SLOT], HIDDEN)
 
     def test_band_billboards_draw_from_the_switch_without_their_top_card(self):
         comp = self.component("band")
@@ -131,7 +149,8 @@ class DrawDistances(unittest.TestCase):
 
     def test_check_nature_tells_the_band_from_the_far_billboards(self):
         self.assertTrue(bn.is_band(self.component("band")))
-        for what in ("far", "near", "sapling"):
+        self.assertTrue(bn.is_band(self.component("cards")))
+        for what in ("far", "near", "sapling", "impostor"):
             with self.subTest(what=what):
                 self.assertFalse(bn.is_band(self.component(what)))
 
@@ -163,6 +182,7 @@ class DrawDistances(unittest.TestCase):
         so the far forest must not vanish when the limits move, and the band billboards
         (which stop long before the HLODs start) must not be merged twice."""
         cases = (("far", "lodgepole_pine", True, "merge"), ("band", "lodgepole_pine", True, None),
+                 ("impostor", "lodgepole_pine", True, "merge"), ("cards", "lodgepole_pine", True, None),
                  ("near", "lodgepole_pine", True, None),
                  ("sapling", "lodgepole_pine", True, None), ("near", "aspen", False, "instance"),
                  ("near", "boulders", False, None), ("collider", "lodgepole_pine", True, None))
@@ -177,10 +197,11 @@ class GatherBillboards(unittest.TestCase):
     """gather() puts each full-size pine's billboard in a far group, and in a band group too
     when the billboard has a top card to hide."""
 
-    def groups(self, top_slot):
+    def groups(self, top_slot, impostor=False):
         near = types.SimpleNamespace(path="/near", height=1500.0)
         far = types.SimpleNamespace(path="/far", height=1500.0, top_slot=top_slot)
-        meshes = types.SimpleNamespace(kinds={"lodgepole_pine": ([near], [], [far])},
+        imps = {"/near": types.SimpleNamespace(path="/imp")} if impostor else {}
+        meshes = types.SimpleNamespace(kinds={"lodgepole_pine": ([near], [], [far])}, impostors=imps,
                                        table={"lodgepole_pine": {"collision": False}}, collider=None)
         # x, y, quaternion, scale, sink, variant, role (0: full size)
         placement = {"lodgepole_pine": [1000.0, 2000.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.5, 0.0]}
@@ -194,6 +215,10 @@ class GatherBillboards(unittest.TestCase):
 
     def test_billboard_without_a_top_card_gets_no_band(self):
         self.assertEqual(self.groups(None), {("near", "/near"): 1, ("far", "/far"): 1})
+
+    def test_an_impostor_replaces_the_far_billboard(self):
+        self.assertEqual(self.groups(2, impostor=True),
+                         {("near", "/near"): 1, ("cards", "/far"): 1, ("impostor", "/imp"): 1})
 
 
 if __name__ == "__main__":

@@ -18,6 +18,10 @@ editor side turns each record into a mesh instance:
   TOP_CARD_M that billboard draws without its horizontal top card (a second component,
   the "band"), since from the ground the card reads as a disc across the trunk; saplings
   stop drawing at SAPLING_END_M.
+- Where Tools/bake_impostors.py has made an impostor of the near mesh (WILD-23), the
+  impostor draws from IMPOSTOR_START_M instead of the far billboard: one camera-facing quad
+  that shows the real tree from the direction it is seen from, so the forest keeps rounded
+  crowns from above. The billboard band then stops at IMPOSTOR_START_M.
 - Collision (E5): visual meshes never collide. Kinds with "collision": true get a hidden
   cylinder per full-size instance instead: the trunk for trees, about 85% of the rock's
   bounds for rocks. Saplings and scree get none. Colliders are grouped per visual mesh,
@@ -40,6 +44,7 @@ import unreal
 PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 sys.path.insert(0, os.path.join(PROJECT, "Tools"))
 import nature_assets  # noqa: E402
+import bake_impostors  # noqa: E402
 
 PLACEMENT = os.path.join(PROJECT, "Saved", "Nature")
 TAG = "WildernessNature"
@@ -68,6 +73,10 @@ BILLBOARD_START_M = 20.0
 # trunk. Past it the card stays, so a forest seen from above still has crowns.
 TOP_CARD_M = 120.0
 TOP_CARD_SLOT = "Top_baked"
+# Impostors (WILD-23, Tools/bake_impostors.py) draw from here, where the near meshes stop; the
+# band of billboards then draws from BILLBOARD_START_M to here only. From the air the
+# billboards' crossed cards read as flat paper; the impostors keep the tree's shape.
+IMPOSTOR_START_M = NEAR_END_M
 # Our own material that draws nothing (masked, opacity 0); build_nature makes it.
 HIDDEN_MATERIAL = "/Game/Nature/M_HiddenCard"
 # Saplings stand under the canopy: they stop drawing here and get no far mesh.
@@ -138,9 +147,11 @@ def top_card_slot(names):
 
 
 def is_band(comp):
-    """True for a band component: billboards drawn near without their top card."""
+    """True for a band component: billboards drawn near without their top card (out to
+    TOP_CARD_M, or to IMPOSTOR_START_M where impostors take over)."""
     return (comp.get_editor_property("instance_min_draw_distance") == int(BILLBOARD_START_M * 100)
-            and comp.get_editor_property("instance_end_cull_distance") == int(TOP_CARD_M * 100))
+            and comp.get_editor_property("instance_end_cull_distance") in (int(TOP_CARD_M * 100),
+                                                                           int(IMPOSTOR_START_M * 100)))
 
 
 _hidden = []
@@ -272,6 +283,7 @@ class Meshes:
         if self.collider.asset is None:
             raise RuntimeError(f"engine mesh {COLLIDER} did not load")
         self.kinds = {}  # kind: (full-size meshes, sapling meshes, far meshes)
+        self.impostors = {}  # full-size near mesh path: its impostor (a MeshInfo)
         for name in KIND_SETTINGS:
             near = [m for m in (MeshInfo(p, fix_materials) for p in found[name]["near"]) if m.asset is not None]
             if not near:
@@ -292,8 +304,19 @@ class Meshes:
                                        f"'{TOP_CARD_SLOT}' material slot; its top card is not hidden "
                                        f"within {TOP_CARD_M:.0f} m")
             self.kinds[name] = (full, small, far)
-            log(f"{name}: {len(full)} full-size, {len(small)} sapling, {len(far)} far meshes")
+            if far and os.environ.get("NATURE_IMPOSTORS", "1") != "0":
+                for m in full:
+                    imp = bake_impostors.impostor_paths(m.path)["mesh"]
+                    if m.path not in self.impostors and exists(imp):
+                        info = MeshInfo(imp, fix_materials=False)
+                        if info.asset is not None:
+                            self.impostors[m.path] = info
+            imps = sum(m.path in self.impostors for m in full) if far else 0
+            log(f"{name}: {len(full)} full-size, {len(small)} sapling, {len(far)} far meshes, "
+                f"{imps} impostors")
         self.by_path = {m.path: (k, m) for k, v in self.kinds.items() for group in v for m in group}
+        for near, imp in self.impostors.items():
+            self.by_path[imp.path] = (self.by_path[near][0], imp)
 
 
 def cell_of(x, y):
@@ -301,10 +324,13 @@ def cell_of(x, y):
 
 
 def gather(placement, meshes, region):
-    """{cell: {("near" | "sapling" | "band" | "far" | "mid" | "collider", mesh path): [transforms]}}
-    (a collider group holds the colliders of that near mesh's instances; a band group the
-    same billboards as the far group, drawn nearer without their top card), the number of
-    instances of each kind, and {(cell, mesh path): [ground point of each collider]}."""
+    """{cell: {("near" | "sapling" | "band" | "far" | "mid" | "cards" | "impostor" | "collider",
+    mesh path): [transforms]}} (a collider group holds the colliders of that near mesh's
+    instances; a band group the same billboards as the far group, drawn nearer without their
+    top card; where the near mesh has an impostor, the impostor group replaces the far one,
+    with the near mesh's own transforms, and the cards group the band, drawn only up to
+    IMPOSTOR_START_M), the number of instances of each kind, and
+    {(cell, mesh path): [ground point of each collider]}."""
     cells = {}
     counts = {}
     ground_at = {}
@@ -330,11 +356,17 @@ def gather(placement, meshes, region):
                 f = min(far, key=lambda m: abs(m.height - mesh.height))
                 fs = s * mesh.height / f.height
                 t = transform((x, y, z), q, (fs, fs, fs))
-                if f.top_slot is not None:
-                    groups.setdefault(("band", f.path), []).append(t)
-                # Past FAR_THIN_M only every few billboards still draws (a fixed pick by position).
-                what = "far" if thin_keep(x, y) else "mid"
-                groups.setdefault((what, f.path), []).append(t)
+                imp = getattr(meshes, "impostors", {}).get(mesh.path)
+                if imp is not None:
+                    if f.top_slot is not None and IMPOSTOR_START_M > BILLBOARD_START_M:
+                        groups.setdefault(("cards", f.path), []).append(t)
+                    groups.setdefault(("impostor", imp.path), []).append(transform((x, y, z), q, (s, s, s)))
+                else:
+                    if f.top_slot is not None:
+                        groups.setdefault(("band", f.path), []).append(t)
+                    # Past FAR_THIN_M only every few billboards still draws (a fixed pick by position).
+                    what = "far" if thin_keep(x, y) else "mid"
+                    groups.setdefault((what, f.path), []).append(t)
             if role == 0 and meshes.table[name]["collision"]:
                 # One collider component per visual mesh, so it can be paired with that
                 # mesh's component (see UWildernessNatureCollision).
@@ -382,9 +414,9 @@ def configure(comp, what, settings, mesh_info, has_far):
     comp.set_editor_property("cast_shadow", settings["shadow"])
     end_m = NEAR_END_M if what == "near" and has_far else settings["cull_m"]
     start_m = 0
-    if what == "band":
+    if what in ("band", "cards"):
         comp.set_material(mesh_info.top_slot, hidden_material())
-        start_m, end_m = BILLBOARD_START_M, TOP_CARD_M
+        start_m, end_m = BILLBOARD_START_M, TOP_CARD_M if what == "band" else IMPOSTOR_START_M
         # The far component already puts the same trees into ray tracing and the distance
         # fields. The band keeps cast_shadow: shadows follow the draw distances, and the far
         # component casts none nearer than TOP_CARD_M.
@@ -395,6 +427,17 @@ def configure(comp, what, settings, mesh_info, has_far):
         # distance is set too, so far meshes would also draw up close.
         end_m = FAR_END_M if what == "far" else FAR_THIN_M
         start_m = BILLBOARD_START_M if mesh_info.top_slot is None else TOP_CARD_M
+    if what == "impostor":
+        # The material turns each quad towards the viewer (world position offset) at every
+        # distance, so no WPO cut-off. In a shadow view it faces the light; Rigid keeps the
+        # virtual shadow map's cached pages, which an offset would otherwise redraw every frame.
+        start_m, end_m = IMPOSTOR_START_M, FAR_END_M
+        comp.set_editor_property("shadow_cache_invalidation_behavior",
+                                 unreal.ShadowCacheInvalidationBehavior.RIGID)
+        # Ray tracing and the distance fields would see the quad as it is stored (a flat card
+        # turned with the tree), not as the material turns it.
+        comp.set_editor_property("visible_in_ray_tracing", False)
+        comp.set_editor_property("affect_distance_field_lighting", False)
     if what == "sapling":
         end_m = SAPLING_END_M
     if end_m > 0:
@@ -407,7 +450,7 @@ def configure(comp, what, settings, mesh_info, has_far):
     # billboard's horizontal top card as a disc halfway up the trunk (WILD-21).
     comp.set_editor_property("instance_min_draw_distance", int(start_m * 100))
     comp.set_editor_property("instance_end_cull_distance", int(end_m * 100))
-    if isinstance(comp, unreal.InstancedStaticMeshComponent):
+    if isinstance(comp, unreal.InstancedStaticMeshComponent) and what != "impostor":
         comp.set_editor_property("world_position_offset_disable_distance", int(WPO_DISABLE_M * 100))
 
 

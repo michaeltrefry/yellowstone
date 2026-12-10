@@ -2,6 +2,7 @@
 """Unit tests for distant_mesh.py: Tools/.venv/bin/python -I Tools/test_distant_mesh.py
 (numpy, Pillow; the last class builds the whole mesh from SourceData/generated, about 10 s,
 and writes nothing outside a temporary folder)."""
+import math
 import os
 import sys
 import tempfile
@@ -54,6 +55,34 @@ class Loops(unittest.TestCase):
             # Unreal's face normal: (P2 - P0) x (P1 - P0); +Z is up.
             self.assertGreater(np.cross(p[2] - p[0], p[1] - p[0])[2], 0)
 
+    def test_finish_counts_triangles_folded_against_their_group(self):
+        builder = dm.MeshBuilder()
+        xy = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+        ids = builder.add(np.column_stack([xy, np.zeros(4)]), np.tile([0, 0, 1.0], (4, 1)),
+                          np.zeros((4, 5)), np.zeros(4))
+        builder.triangles(ids[[[0, 1, 2], [1, 3, 2]]])           # same winding: none folded
+        self.assertEqual(builder.finish()["folded"], 0)
+        builder.triangles(ids[[[0, 1, 2], [1, 2, 3], [0, 1, 3]]])  # the middle one winds back
+        self.assertEqual(builder.finish()["folded"], 1)
+
+    def test_inset_loop_moves_each_point_square_to_its_side(self):
+        pts, t = dm.square_loop(100.0, 10.0)
+        inner, index = dm.inset_loop(pts, t, 20.0, 100.0)
+        self.assertEqual(len(index), len(pts))
+        moved = inner[index] - pts
+        dist = np.linalg.norm(moved, axis=1)
+        side = np.abs(pts).max(axis=1) - 1e-9 > np.abs(pts).min(axis=1)  # not a corner point
+        np.testing.assert_allclose(np.abs(inner).max(axis=1), 80.0)
+        # Away from the corners straight in by 20; near them clamped onto the inner corner.
+        along = 100.0 - np.minimum(np.abs(pts[:, 0]), np.abs(pts[:, 1]))
+        np.testing.assert_allclose(dist[along >= 20.0], 20.0)
+        self.assertTrue((dist[side] <= 20.0 * math.sqrt(2) + 1e-9).all())
+        # In order round the loop; the last points, near the first corner, share its point.
+        tail = index[np.argmax(index):]
+        np.testing.assert_array_equal(np.unique(index), np.arange(len(inner)))
+        self.assertTrue((np.diff(index[:np.argmax(index) + 1]) >= 0).all())
+        self.assertTrue(((tail == tail[0]) | (tail == 0)).all())
+
     def test_smooth_loop_keeps_a_constant_and_wraps(self):
         np.testing.assert_allclose(dm.smooth_loop(np.full(50, 3.0), 4.0), 3.0)
         v = np.zeros(40)
@@ -61,6 +90,19 @@ class Loops(unittest.TestCase):
         s = dm.smooth_loop(v, 2.0)
         self.assertAlmostEqual(s.sum(), 1.0, places=9)
         self.assertAlmostEqual(s[1], s[-1], places=12)
+
+
+class Imports(unittest.TestCase):
+    def test_needs_only_numpy_and_pillow(self):
+        # build_tetons.sh may run distant_mesh.py on the system python3: no scipy, tifffile,
+        # scikit-image or imagecodecs (prepare_distant.py's and prepare_terrain.py's needs).
+        import subprocess
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import distant_mesh; "
+                "print(' '.join(sorted({m.split('.')[0] for m in sys.modules})))")
+        out = subprocess.run([sys.executable, "-I", "-c", code, os.path.dirname(os.path.abspath(__file__))],
+                             capture_output=True, text=True, check=True).stdout.split()
+        for heavy in ("scipy", "tifffile", "skimage", "imagecodecs", "prepare_distant", "prepare_terrain"):
+            self.assertNotIn(heavy, out)
 
 
 class Shape(unittest.TestCase):
@@ -119,9 +161,14 @@ class Build(unittest.TestCase):
         cls.mesh = dm.build()
         cls.playable = dm.Playable()
 
+    def test_no_triangle_folds_over_its_neighbours(self):
+        # Counted in finish() before orient_up turns every triangle to face up.
+        self.assertEqual(self.mesh["folded"], 0)
+
     def test_mesh_is_a_closed_ring_facing_up(self):
         pos, tris = self.mesh["pos"], self.mesh["tris"]
         self.assertTrue(np.isfinite(pos).all())
+        self.assertEqual(len(np.unique(tris)), len(pos), "every vertex is in a triangle")
         p = pos[tris]
         normal_z = np.cross(p[:, 2] - p[:, 0], p[:, 1] - p[:, 0])[:, 2]
         self.assertTrue((normal_z > 0).all())
@@ -135,15 +182,59 @@ class Build(unittest.TestCase):
         self.assertTrue((inner | outer).all(), "open edges only at the apron and the skirt's end")
 
     def test_rim_sits_on_the_playable_edge(self):
+        # Against the raw heightmap file, not Playable: on dry land the rim is the heightmap's
+        # own height; where it is higher it is a lake's flat water level.
+        pos = self.mesh["pos"] / 100
+        land = _Heightmap()
+        on_rim = np.isclose(np.abs(pos[:, :2]).max(axis=1), land.half)
+        x, y, z = pos[on_rim].T
+        vertex = land.vertex(x, y)
+        self.assertTrue((z >= vertex - 1e-3).all())
+        dry = np.abs(z - vertex) < 1e-3
+        self.assertGreater(dry.mean(), 0.85)
+        levels = np.unique(np.round(z[~dry], 2))
+        self.assertLess(len(levels), 12, "the rim above the ground lies on a few flat lake levels")
+
+    def test_strip_under_the_landscape_stays_under_it(self):
+        # Every point of every triangle with a vertex inside the square (the curtain and the
+        # apron), on a 6 x 6 barycentric lattice, against the landscape's bilinear surface.
+        pos = self.mesh["pos"] / 100
+        land = _Heightmap()
+        inside = np.abs(pos[:, :2]).max(axis=1) < land.half - 1e-6
+        tris = self.mesh["tris"][inside[self.mesh["tris"]].any(axis=1)]
+        self.assertGreater(len(tris), 0)
+        p = pos[tris]
+        rim_top = np.maximum(p[:, :, 2].max(axis=1), -1e9)   # highest corner of each triangle
+        k = 6
+        for i in range(k + 1):
+            for j in range(k + 1 - i):
+                a, b = i / k, j / k
+                pt = p[:, 0] * (1 - a - b) + p[:, 1] * a + p[:, 2] * b
+                depth = land.half - np.abs(pt[:, :2]).max(axis=1)
+                ground = land.surface(pt[:, 0], pt[:, 1])
+                deep = depth >= dm.CURTAIN_M - 1e-6
+                # Past the curtain: APRON_DROP_M under the ground.
+                self.assertLessEqual(float((pt[deep, 2] - ground[deep]).max(initial=-1e9)), -dm.APRON_DROP_M + 1e-3)
+                # In the curtain: under the ground, or (in a lake) under the water level at the edge.
+                top = np.maximum(ground[~deep], np.where(rim_top[~deep] > ground[~deep] + 1e-3, rim_top[~deep], -1e9))
+                self.assertLessEqual(float((pt[~deep, 2] - top).max(initial=-1e9)), 0.01)
+
+    def test_first_ring_meets_the_rim_without_a_step(self):
+        # The height change from the rim to the first ring's inner loop is the 100 m data's
+        # change over that gap, within 0.25 m (it was up to 55 m before the residual).
+        import distant_grids
         pos = self.mesh["pos"] / 100
         half = self.playable.half
-        on_rim = np.isclose(np.abs(pos[:, :2]).max(axis=1), half)
-        xy = pos[on_rim, :2]
-        r, c = self.playable.index(xy[:, 0], xy[:, 1])
-        want = self.playable.elev(r, c) - self.playable.ref
-        level = self.playable.lake_level(xy[:, 0], xy[:, 1])
-        want = np.where(np.isnan(level), want, np.maximum(want, np.nan_to_num(level) - self.playable.ref))
-        np.testing.assert_allclose(pos[on_rim, 2], want, atol=1e-3)
+        loop = np.isclose(np.abs(pos[:, :2]).max(axis=1), dm.RINGS[0][1])
+        x, y = pos[loop, 0], pos[loop, 1]
+        rim_xy, rim_z = self.mesh["rim"]
+        t = dm.rim_param(x, y, half)
+        rx, ry = dm.loop_value_at(rim_xy[:, 0], t), dm.loop_value_at(rim_xy[:, 1], t)
+        z = pos[loop, 2] + dm.curvature_drop_m(x, y, half) + self.playable.ref
+        _, levels = distant_grids.load_levels()
+        cell, n, h, _ = levels[0]
+        step = (z - dm.loop_value_at(rim_z, t)) - (dm.sample_level(h, n, cell, x, y) - dm.sample_level(h, n, cell, rx, ry))
+        self.assertLess(float(np.abs(step).max()), 0.25)
 
     def test_ground_values_are_weights(self):
         col = self.mesh["col"]
@@ -160,6 +251,33 @@ class Build(unittest.TestCase):
             np.testing.assert_array_equal(tris, self.mesh["tris"])
             np.testing.assert_allclose(vert["g"][:, :5] / 255, self.mesh["col"], atol=0.5 / 255 + 1e-9)
             self.assertEqual(path.stat().st_size, 12 + nv * 32 + nt * 12)
+
+
+class _Heightmap:
+    """The playable heightmap straight from SourceData/generated (metres, Z = 0 at ref_elev)."""
+
+    def __init__(self):
+        import json
+        meta = json.loads((dm.GEN / "teton_terrain.json").read_text(encoding="utf-8"))
+        n = meta["verts"]
+        raw = np.fromfile(dm.GEN / meta["heightmap"], dtype="<u2").reshape(n, n).astype(np.float64)
+        self.h = meta["zmin_m"] + raw / 65535.0 * (meta["zmax_m"] - meta["zmin_m"]) - meta["ref_elev_m"]
+        self.n, self.quad, self.half = n, meta["quad_m"], meta["size_m"] / 2
+
+    def vertex(self, x, y):
+        c = np.rint((np.asarray(x) + self.half) / self.quad).astype(np.int64)
+        r = np.rint((np.asarray(y) + self.half) / self.quad).astype(np.int64)
+        return self.h[np.clip(r, 0, self.n - 1), np.clip(c, 0, self.n - 1)]
+
+    def surface(self, x, y):
+        c = (np.asarray(x) + self.half) / self.quad
+        r = (np.asarray(y) + self.half) / self.quad
+        c0 = np.clip(np.floor(c).astype(np.int64), 0, self.n - 2)
+        r0 = np.clip(np.floor(r).astype(np.int64), 0, self.n - 2)
+        fc, fr = np.clip(c - c0, 0, 1), np.clip(r - r0, 0, 1)
+        h = self.h
+        return ((h[r0, c0] * (1 - fc) + h[r0, c0 + 1] * fc) * (1 - fr)
+                + (h[r0 + 1, c0] * (1 - fc) + h[r0 + 1, c0 + 1] * fc) * fr)
 
 
 def _edge_counts(tris):

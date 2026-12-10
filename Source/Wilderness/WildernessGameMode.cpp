@@ -14,6 +14,10 @@ namespace
 // actor Tools/build_distant.py tags WildernessDistant). The map-edge walls stay.
 void ApplyDistantTerrain(IConsoleVariable* Var)
 {
+	if (!GEngine)
+	{
+		return;
+	}
 	const bool bShow = Var->GetInt() != 0;
 	for (const FWorldContext& Context : GEngine->GetWorldContexts())
 	{

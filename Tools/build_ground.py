@@ -96,6 +96,12 @@ COLOUR_MATCH = 1.0
 # landscape packages about twice as large as LOD 1 (an estimated 2.6 GB more for the Tetons
 # map; LOD 1 added 0.7 GB).
 NANITE_LOD = 1
+# Skirts on the landscape's Nanite meshes (UWildernessBuildLibrary::SetLandscapeNanite):
+# each streaming proxy's mesh is simplified on its own, and from afar hairline cracks open
+# along the 1270 m proxy borders. Before WILD-18 the height fog painted the sky behind
+# them in the ground's haze colour; with the fog cut off past the distant terrain they
+# showed as dotted lines of sky. In ALandscape::EnableNaniteSkirts' units.
+NANITE_SKIRT_DEPTH = 1.0
 RELIEF_CM = {"grass": 3.0, "dirt": 5.0, "rock": 8.0, "snow": 2.0}
 # Each layer's texture height is smoothed to features at least this wide (cm). The rock
 # texture's fine grain rose as a fur of texel-sized spikes; at 3 cm it rises in rounded
@@ -963,7 +969,7 @@ def assign(material):
 def enable_nanite(landscape):
     """Render the landscape through Nanite (the relief needs Nanite tessellation) and build
     its Nanite meshes now, from landscape LOD NANITE_LOD."""
-    built = unreal.WildernessBuildLibrary.set_landscape_nanite(landscape, True, NANITE_LOD)
+    built = unreal.WildernessBuildLibrary.set_landscape_nanite(landscape, True, NANITE_LOD, NANITE_SKIRT_DEPTH)
     if built <= 0:
         raise RuntimeError(f"Nanite build failed or incomplete for {landscape.get_actor_label()} (see the log)")
     log(f"Nanite on {landscape.get_actor_label()} (LOD {NANITE_LOD}): {built} proxies built")

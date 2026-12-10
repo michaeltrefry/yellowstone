@@ -135,7 +135,7 @@ ALandscape* UWildernessBuildLibrary::ImportLandscapeR16(const FString& Heightmap
 	return Landscape;
 }
 
-int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bEnable, int32 LODIndex)
+int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bEnable, int32 LODIndex, float SkirtDepth)
 {
 	UWorld* World = Landscape ? Landscape->GetWorld() : nullptr;
 	ULandscapeInfo* Info = Landscape ? Landscape->GetLandscapeInfo() : nullptr;
@@ -171,6 +171,8 @@ int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bE
 		return 0;
 	}
 
+	Landscape->EnableNaniteSkirts(SkirtDepth > 0.f, FMath::Max(SkirtDepth, 0.f), /*bInShouldDirtyPackage=*/true);
+
 	TArray<ALandscapeProxy*> Roots = {Landscape};
 	// Builds only the proxies whose Nanite mesh is missing or out of date.
 	Subsystem->BuildNanite(UE::Landscape::EBuildFlags::WriteFinalLog, Roots);
@@ -178,11 +180,20 @@ int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bE
 	int32 NumUpToDate = 0;
 	Info->ForEachLandscapeProxy([&](ALandscapeProxy* Proxy)
 	{
-		NumUpToDate += (Proxy->HasNaniteComponents() && Proxy->IsNaniteMeshUpToDate()) ? 1 : 0;
+		// A proxy with no landscape components (the parent ALandscape of a streamed map) has
+		// nothing to build.
+		const bool bUpToDate = Proxy->LandscapeComponents.Num() == 0
+			|| (Proxy->HasNaniteComponents() && Proxy->IsNaniteMeshUpToDate());
+		NumUpToDate += bUpToDate ? 1 : 0;
+		if (!bUpToDate)
+		{
+			UE_LOG(LogWildernessBuild, Warning, TEXT("SetLandscapeNanite: %s (%s) has %s"), *Proxy->GetActorNameOrLabel(),
+				*Proxy->GetClass()->GetName(), Proxy->HasNaniteComponents() ? TEXT("an out-of-date Nanite mesh") : TEXT("no Nanite mesh"));
+		}
 		return true;
 	});
-	UE_LOG(LogWildernessBuild, Display, TEXT("Nanite on (LOD %d): %d of %d landscape proxies have an up-to-date Nanite mesh"),
-		LODIndex, NumUpToDate, NumProxies);
+	UE_LOG(LogWildernessBuild, Display, TEXT("Nanite on (LOD %d, skirt depth %.2f): %d of %d landscape proxies have an up-to-date Nanite mesh"),
+		LODIndex, SkirtDepth, NumUpToDate, NumProxies);
 	if (NumUpToDate < NumProxies)
 	{
 		// A proxy without a Nanite mesh renders as the old landscape: no relief, different LOD.
@@ -848,8 +859,8 @@ UStaticMesh* UWildernessBuildLibrary::BuildDistantTerrainMesh(const FString& Mes
 	StaticMesh->bGenerateMeshDistanceField = false;
 	FMeshNaniteSettings Nanite = StaticMesh->GetNaniteSettings();
 	Nanite.bEnabled = true;
-	// 2^2 cm position steps: the rim must meet the landscape's edge to the centimetre.
-	Nanite.PositionPrecision = -2;
+	// 1 cm position steps (2^-0 cm): the rim must meet the landscape's edge to the centimetre.
+	Nanite.PositionPrecision = 0;
 	StaticMesh->SetNaniteSettings(Nanite);
 	StaticMesh->CreateMeshDescription(0, MoveTemp(Mesh));
 	StaticMesh->CommitMeshDescription(0);

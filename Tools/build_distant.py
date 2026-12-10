@@ -5,13 +5,18 @@ runs main() on a saved map, about 1 min). Tools/distant_mesh.py must have writte
 Saved/Distant/distant_mesh.bin first.
 
 What it makes:
-- /Game/Terrain/M_DistantTerrain: the distant terrain's material, our own (no textures).
-  One HLSL node mixes the plain colours the terrain material matches its textures to (grass,
-  soil, rock, snow) by the layer weights the mesh carries in UV channels 1-3 (averages of
-  the terrain material's own rules, see distant_mesh.py and
-  UWildernessBuildLibrary::BuildDistantTerrainMesh). It adds what the playable map's trees
-  and lakes look like from afar: a dark canopy over the forest share, in patches, and
-  still dark water where the lake share says so.
+- /Game/Terrain/M_DistantTerrain: the distant terrain's material. One HLSL node mixes the
+  plain colours the terrain material matches its textures to (grass, soil, rock, snow) by
+  the layer weights the mesh carries in UV channels 1-3 (averages of the terrain material's
+  own rules, see distant_mesh.py and UWildernessBuildLibrary::BuildDistantTerrainMesh). It
+  adds what the playable map's trees and lakes look like from afar: a dark canopy over the
+  forest share, in patches, and still dark water where the lake share says so. Within
+  NEAR_BAND_M of the camera a second node draws the terrain material's own textured ground
+  (build_ground.GROUND_HLSL, with the mesh's weights instead of the class map) and fades it
+  into the plain colours, so the ground past the wall continues the ground before it.
+- /Game/Terrain/MI_DistantTerrain: the material with the terrain's texture sets, the same
+  ones MI_TetonTerrain gets (Tools/nature_assets.json; Fab content, so like MI_TetonTerrain
+  it stays out of git). Without them the band is plain colour.
 - /Game/Terrain/SM_DistantTerrain: the mesh (Nanite, no collision; built in C++ by
   UWildernessBuildLibrary::BuildDistantTerrainMesh), rebuilt in place if it exists.
 - DistantTerrain: a static mesh actor showing it (folder Distant, tag WildernessDistant),
@@ -31,9 +36,11 @@ import unreal
 PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 sys.path.insert(0, os.path.join(PROJECT, "Tools"))
 import build_ground  # noqa: E402
+import nature_assets  # noqa: E402
 
 TERRAIN_DIR = "/Game/Terrain"
 MATERIAL_NAME = "M_DistantTerrain"
+INSTANCE_NAME = "MI_DistantTerrain"
 MESH_PATH = "/Game/Terrain/SM_DistantTerrain"
 MESH_FILE = os.path.join(PROJECT, "Saved", "Distant", "distant_mesh.bin")
 TAG = "WildernessDistant"
@@ -53,6 +60,12 @@ CAST_SHADOWS = True
 # aerial perspective show through the fog, which is darker than the sky at the horizon.
 FOG_CUTOFF_M = 450000.0
 FOG_MAX_OPACITY = 0.8
+# The textured ground (see the module docstring): full out to the first view distance (m),
+# faded into the plain colours by the second, and not sampled past it.
+NEAR_BAND_M = (1000.0, 3000.0)
+# The mesh's vertices sit lower by the Earth's curvature (distant_mesh.curvature_drop_m);
+# the material adds the drop back to get each point's true elevation.
+EARTH_RADIUS_M = 6360000.0
 
 # Colours and amounts of the material (linear), set as parameters.
 PARAMS = {
@@ -72,7 +85,13 @@ mel = unreal.MaterialEditingLibrary
 eal = unreal.EditorAssetLibrary
 assets = unreal.AssetToolsHelpers.get_asset_tools()
 
-DISTANT_HLSL = build_ground.COMMON_HLSL + r"""
+# The elevation the material's rules see: the mesh's height plus the Earth-curvature drop
+# distant_mesh.py took off it outside the playable square (EdgeHalf, m).
+TRUE_ELEV = ("float elev = P.z + RefElev + dot(max(abs(P.xy) - EdgeHalf, 0.0), max(abs(P.xy) - EdgeHalf, 0.0))"
+             " / (2.0 * EarthRadius);")
+COMMON_ELEV = "float elev = P.z + RefElev;"
+
+DISTANT_HLSL = build_ground.COMMON_HLSL.replace(COMMON_ELEV, TRUE_ELEV) + r"""
 float dist = length(CamPos - WorldPos) / 100.0;
 mid = lerp(mid, 0.5, saturate((dist - MidFadeStart) / max(MidFadeEnd - MidFadeStart, 1.0)));
 // The layer weights (x grass, y dirt, z rock, w snow) and the forest and lake shares, as
@@ -112,11 +131,53 @@ return float4(col, rough);
 """
 
 
+def near_hlsl():
+    """The terrain material's ground node (build_ground.GROUND_HLSL) for the band near the
+    camera: the mesh's averaged weights and forest share instead of the class map, no
+    texture taps past NEAR_BAND_M, lakes, and the fade into FarCol (the plain colours)."""
+    src = build_ground.GROUND_HLSL
+    for needle in (COMMON_ELEV, build_ground.WEIGHTS_HLSL, "// SampleGrad, not Sample",
+                   "if (w[i] < 0.002 || has[i] < 0.5)", "return float4(col, rough);\n"):
+        if src.count(needle) != 1:
+            raise RuntimeError(f"build_ground.GROUND_HLSL changed: {needle[:40]!r} is not there exactly once")
+    a = src.index("// SampleGrad, not Sample")
+    b = src.index(build_ground.WEIGHTS_HLSL) + len(build_ground.WEIGHTS_HLSL)
+    weights = r"""
+// The weights and forest share distant_mesh.py averaged from the class map's rules.
+float4 cls = 0.0;
+float forest = UV1.y;
+float patchy = f.fbm(P.xy / 8.0, 3);
+float snowH = saturate((elev - snowLine) / 140.0);
+float snowFlat = saturate((flatness - 0.50 + (mid - 0.5) * 0.2) / 0.15);
+float4 w = float4(UV2.x, UV2.y, UV3.x, UV3.y);
+w /= max(dot(w, 1.0), 1e-3);
+float nearBand = saturate((NearBandEnd - dist) / max(NearBandEnd - NearBandStart, 1.0));
+"""
+    src = src[:a] + weights + src[b:]
+    # Past the band nothing here is needed: return the plain colours before any noise.
+    src = r"""if (length(CamPos - WorldPos) / 100.0 >= NearBandEnd)
+{
+    NormalWS = normalize(N);
+    AO = 1.0;
+    return FarCol;
+}
+""" + src
+    src = src.replace(COMMON_ELEV, TRUE_ELEV)
+    src = src.replace("if (w[i] < 0.002 || has[i] < 0.5)", "if (w[i] < 0.002 || has[i] < 0.5 || nearBand <= 0.0)")
+    return src.replace("return float4(col, rough);\n", r"""float water = saturate(UV1.x);
+col = lerp(col, float3(WaterR, WaterG, WaterB), water);
+rough = lerp(rough, WaterRough, water);
+NormalWS = normalize(lerp(Ng, NormalWS, nearBand * (1.0 - water)));
+AO = lerp(1.0, AO, nearBand);
+return float4(lerp(FarCol.rgb, col, nearBand), lerp(FarCol.a, rough, nearBand));
+""")
+
+
 def log(msg):
     unreal.log(f"Wilderness distant: {msg}")
 
 
-def build_material(ref_elev_m):
+def build_material(meta):
     path = f"{TERRAIN_DIR}/{MATERIAL_NAME}"
     if eal.does_asset_exist(path):
         mat = unreal.load_asset(path)
@@ -128,47 +189,115 @@ def build_material(ref_elev_m):
             raise RuntimeError(f"could not clear {path}")
     else:
         mat = assets.create_asset(MATERIAL_NAME, TERRAIN_DIR, unreal.Material, unreal.MaterialFactoryNew())
+    mat.set_editor_property("tangent_space_normal", False)
     sp = build_ground.scalar_param
+    bg = build_ground
+    st = unreal.MaterialSamplerType
     uvs = []
     for i in (1, 2, 3):
-        uv = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 200 + 100 * i)
+        uv = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -2000, 200 + 100 * i)
         uv.set_editor_property("coordinate_index", i)
         uvs.append(uv)
     sources = {
-        "WorldPos": (mel.create_material_expression(mat, unreal.MaterialExpressionWorldPosition, -1600, -400), ""),
-        "N": (mel.create_material_expression(mat, unreal.MaterialExpressionVertexNormalWS, -1600, -300), ""),
-        "CamPos": (mel.create_material_expression(mat, unreal.MaterialExpressionCameraPositionWS, -1600, -200), ""),
-        "RefElev": (sp(mat, "RefElevM", ref_elev_m, -1600, -100), ""),
+        "WorldPos": mel.create_material_expression(mat, unreal.MaterialExpressionWorldPosition, -2000, -400),
+        "N": mel.create_material_expression(mat, unreal.MaterialExpressionVertexNormalWS, -2000, -300),
+        "CamPos": mel.create_material_expression(mat, unreal.MaterialExpressionCameraPositionWS, -2000, -200),
+        "RefElev": sp(mat, "RefElevM", meta["ref_elev_m"], -2000, -100),
         # Read by the shared code (the class texture's UV), unused here.
-        "GroundOriginX": (sp(mat, "GroundOriginX", 0.0, -1600, 0), ""),
-        "GroundOriginY": (sp(mat, "GroundOriginY", 0.0, -1600, 100), ""),
-        "GroundSize": (sp(mat, "GroundSize", 1.0, -1600, 200), ""),
-        "UV1": (uvs[0], ""),
-        "UV2": (uvs[1], ""),
-        "UV3": (uvs[2], ""),
+        "GroundOriginX": sp(mat, "GroundOriginX", 0.0, -2000, 0),
+        "GroundOriginY": sp(mat, "GroundOriginY", 0.0, -2000, 100),
+        "GroundSize": sp(mat, "GroundSize", 1.0, -2000, 200),
+        "UV1": uvs[0], "UV2": uvs[1], "UV3": uvs[2],
+        "EdgeHalf": sp(mat, "EdgeHalfM", meta["size_m"] / 2.0, -2000, 600),
+        "EarthRadius": sp(mat, "EarthRadiusM", EARTH_RADIUS_M, -2000, 700),
     }
     names = {"CanopyR": "CanopyColourR", "CanopyG": "CanopyColourG", "CanopyB": "CanopyColourB",
              "CanopyAmount": "CanopyAmount", "RockTone": "RockTone", "WaterR": "WaterColourR",
              "WaterG": "WaterColourG", "WaterB": "WaterColourB", "WaterRough": "WaterRoughness",
              "MidFadeStart": "MidFadeStartM", "MidFadeEnd": "MidFadeEndM"}
-    y = 500
+    y = 800
     for pin, param in names.items():
-        sources[pin] = (sp(mat, param, PARAMS[param], -1800, y), "")
+        sources[pin] = sp(mat, param, PARAMS[param], -2200, y)
         y += 100
-    node = build_ground.custom_node(mat, "DistantTerrain", DISTANT_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
-                                    list(sources), [], -900, 0)
-    for pin, (expr, out) in sources.items():
-        mel.connect_material_expressions(expr, out, node, pin)
-    mel.connect_material_property(build_ground.mask(mat, node, "", "rgb", -500, 0), "", unreal.MaterialProperty.MP_BASE_COLOR)
-    mel.connect_material_property(build_ground.mask(mat, node, "", "a", -500, 150), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    far_inputs = ["WorldPos", "N", "CamPos", "RefElev", "GroundOriginX", "GroundOriginY", "GroundSize",
+                  "UV1", "UV2", "UV3", "EdgeHalf", "EarthRadius"] + list(names)
+    far = build_ground.custom_node(mat, "DistantTerrain", DISTANT_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
+                                   far_inputs, [], -1200, 0)
+    for pin in far_inputs:
+        mel.connect_material_expressions(sources[pin], "", far, pin)
+
+    # The textured band: the terrain material's ground node and its parameters.
+    black = unreal.load_asset("/Engine/EngineResources/Black")
+    flat = unreal.load_asset("/Engine/EngineMaterials/FlatNormal")
+    sources.update({
+        "FarCol": far,
+        "NearBandStart": sp(mat, "NearBandStartM", NEAR_BAND_M[0], -2400, 0),
+        "NearBandEnd": sp(mat, "NearBandEndM", NEAR_BAND_M[1], -2400, 100),
+        "NearEnd": sp(mat, "NearEndM", bg.NEAR_END_M, -2400, 200),
+        "NearFade": sp(mat, "NearFadeM", bg.NEAR_FADE_M, -2400, 300),
+        "FarScale": sp(mat, "FarTileScale", bg.FAR_TILE_SCALE, -2400, 400),
+        "TriTile": sp(mat, "TriplanarTileM", bg.TRIPLANAR_TILE_M, -2400, 500),
+        "MacroTile": sp(mat, "RockMacroTileM", bg.MACRO_TILE_M, -2400, 600),
+        "WrapM": sp(mat, "UVWrapM", bg.UV_WRAP_M, -2400, 700),
+        "MacroAmount": sp(mat, "RockMacroAmount", bg.MACRO_AMOUNT, -2400, 800),
+        "StrataM": sp(mat, "RockStrataM", bg.STRATA_M, -2400, 900),
+        "RockNormal": sp(mat, "RockNormalStrength", bg.ROCK_NORMAL, -2400, 1000),
+        "BlendDepth": sp(mat, "HeightBlendDepth", 0.25, -2400, 1100),
+        "ColourMatch": sp(mat, "ColourMatch", bg.COLOUR_MATCH, -2400, 1200),
+    })
+    near_inputs = ["WorldPos", "N", "CamPos", "RefElev", "GroundOriginX", "GroundOriginY", "GroundSize",
+                   "UV1", "UV2", "UV3", "EdgeHalf", "EarthRadius", "FarCol", "NearBandStart", "NearBandEnd",
+                   "NearEnd", "NearFade", "FarScale", "TriTile", "MacroTile", "WrapM", "MacroAmount", "StrataM",
+                   "RockNormal", "BlendDepth", "ColourMatch", "WaterR", "WaterG", "WaterB", "WaterRough"]
+    y = 1300
+    for layer in bg.LAYERS:
+        cap = layer.capitalize()
+        sources[f"Tile{cap}"] = sp(mat, f"{cap}TileM", bg.TILE_M[layer], -2400, y)
+        sources[f"{cap}BC"] = bg.texture_param(mat, f"{cap}_BC", black, st.SAMPLERTYPE_COLOR, -2400, y + 100)
+        sources[f"{cap}NRM"] = bg.texture_param(mat, f"{cap}_NRM", flat, st.SAMPLERTYPE_NORMAL, -2400, y + 200)
+        sources[f"{cap}ORM"] = bg.texture_param(mat, f"{cap}_ORM", bg.default_masks_texture(), st.SAMPLERTYPE_MASKS,
+                                                -2400, y + 300)
+        near_inputs += [f"Tile{cap}", f"{cap}BC", f"{cap}NRM", f"{cap}ORM"]
+        y += 400
+    near = build_ground.custom_node(mat, "DistantTerrainNear", near_hlsl(), unreal.CustomMaterialOutputType.CMOT_FLOAT4,
+                                    near_inputs, [("NormalWS", unreal.CustomMaterialOutputType.CMOT_FLOAT3),
+                                                  ("AO", unreal.CustomMaterialOutputType.CMOT_FLOAT1)], -800, 0)
+    for pin in near_inputs:
+        mel.connect_material_expressions(sources[pin], "", near, pin)
+    mel.connect_material_property(build_ground.mask(mat, near, "", "rgb", -400, 0), "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(build_ground.mask(mat, near, "", "a", -400, 150), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.connect_material_property(near, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
+    mel.connect_material_property(near, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
     mat.set_editor_property("used_with_nanite", True)
     mel.recompile_material(mat)
     stats = mel.get_statistics(mat)
-    log(f"{MATERIAL_NAME}: {stats.num_pixel_shader_instructions} pixel shader instructions")
+    log(f"{MATERIAL_NAME}: {stats.num_pixel_shader_instructions} pixel shader instructions, "
+        f"{stats.num_samplers} samplers")
     if stats.num_pixel_shader_instructions <= 0:
         raise RuntimeError(f"{MATERIAL_NAME} did not compile; see LogMaterial / LogShaderCompilers above")
     eal.save_loaded_asset(mat)
     return mat
+
+
+def build_instance(mat):
+    """MI_DistantTerrain: the material with the terrain's texture sets this checkout has."""
+    unreal.AssetRegistryHelpers.get_asset_registry().wait_for_completion()
+    textures = build_ground.layer_textures(nature_assets.load())
+    path = f"{TERRAIN_DIR}/{INSTANCE_NAME}"
+    if eal.does_asset_exist(path):
+        mi = unreal.load_asset(path)
+    else:
+        mi = assets.create_asset(INSTANCE_NAME, TERRAIN_DIR, unreal.MaterialInstanceConstant,
+                                 unreal.MaterialInstanceConstantFactoryNew())
+    mi.set_editor_property("parent", mat)
+    mel.clear_all_material_instance_parameters(mi)
+    for layer, texs in textures.items():
+        if all(texs):
+            for suffix, tex in zip(("BC", "NRM", "ORM"), texs):
+                mel.set_material_instance_texture_parameter_value(mi, f"{layer.capitalize()}_{suffix}", tex)
+    mel.update_material_instance(mi)
+    eal.save_loaded_asset(mi)
+    return mi
 
 
 def remove_old(actor_sub):
@@ -245,7 +374,7 @@ def build(meta):
         raise RuntimeError(f"{MESH_FILE} is missing; run Tools/distant_mesh.py first")
     actor_sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     removed = remove_old(actor_sub)
-    mat = build_material(meta["ref_elev_m"])
+    mat = build_instance(build_material(meta))
     mesh = unreal.WildernessBuildLibrary.build_distant_terrain_mesh(MESH_FILE, MESH_PATH, mat)
     if mesh is None:
         raise RuntimeError("could not build the distant terrain mesh (see LogWildernessBuild)")

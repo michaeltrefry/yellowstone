@@ -21,10 +21,9 @@ Outputs (SourceData/generated/, committed through LFS):
   teton_distant_<cell>m.png     16-bit greyscale heights: value = (elevation - HEIGHT_BASE_M) / HEIGHT_STEP_M
   teton_distant_<cell>m_water.png  8-bit share of each cell that is a lake (0..255)
 
-Each level is a square grid in prepare_terrain.py's projection (metres east and south of
-the map centre, the same metres_per_degree), centred on the map, sample (row, col) at
-x = (col - (n - 1) / 2) * cell, y = (row - (n - 1) / 2) * cell (row 0 north). Finer levels
-cover less ground: LEVELS below. Coarser levels are low-pass filtered before sampling.
+The grids' layout and encoding, and reading them back, are in distant_grids.py (numpy and
+Pillow only, for distant_mesh.py). Finer levels cover less ground: distant_grids.LEVELS.
+Coarser levels are low-pass filtered before sampling.
 
 Lakes: the DEM is hydro-flattened, so every lake is an exactly flat area (the same rule as
 prepare_terrain.find_lakes). Flat areas of at least MIN_LAKE_PX source cells count.
@@ -35,7 +34,6 @@ Run:  Tools/.venv/bin/python -I Tools/prepare_distant.py   (about 10 s)
 from __future__ import annotations
 
 import json
-import math
 import sys
 from pathlib import Path
 
@@ -46,18 +44,14 @@ from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare_terrain import CENTER_LAT, CENTER_LON, M_LAT, M_LON  # noqa: E402
+from distant_grids import (GEN, HEIGHT_BASE_M, HEIGHT_STEP_M, LEVELS, decode_heights,  # noqa: E402,F401
+                           encode_heights, level_name, load_levels)
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "SourceData/raw/distant/usgs_3dep_200km_100m.tif"
 SIDECAR = RAW.with_suffix(".json")
-GEN = ROOT / "SourceData/generated"
 OUT_JSON = GEN / "teton_distant.json"
 
-# (cell m, samples per side). Half-widths 25.6, 51.2 and 99.6 km; the raster ends about
-# 99.9 km east and west of the centre, and the bicubic needs a cell beyond the last sample.
-LEVELS = ((100.0, 513), (200.0, 513), (400.0, 499))
-HEIGHT_BASE_M = 1000.0
-HEIGHT_STEP_M = 0.05
 # Flat areas of at least this many source cells (about 1.4 ha each) are lakes.
 MIN_LAKE_PX = 20
 FLAT_GRADIENT_M = 1e-3
@@ -66,10 +60,6 @@ FLAT_GRADIENT_M = 1e-3
 # cell south 15.5 and 110 m; with the sidecar's requested box as the extent 40 and 639 m.
 CHECK_MEDIAN_M = 6.0
 CHECK_P95_M = 50.0
-
-
-def level_name(cell_m: float) -> str:
-    return f"teton_distant_{int(cell_m)}m"
 
 
 def read_raster(path: Path = RAW):
@@ -146,31 +136,6 @@ def build_levels(data, lon0, lat0, dlon, dlat):
         w = np.clip(sample(w_src, lon0, lat0, dlon, dlat, x, y, order=1), 0.0, 1.0).astype(np.float32)
         out.append((cell, h, w))
     return out
-
-
-def encode_heights(h):
-    v = np.round((np.asarray(h, np.float64) - HEIGHT_BASE_M) / HEIGHT_STEP_M)
-    if v.min() < 0 or v.max() > 65535:
-        raise RuntimeError(f"heights {np.min(h):.1f}..{np.max(h):.1f} m do not fit the 16-bit encoding")
-    return v.astype(np.uint16)
-
-
-def decode_heights(v):
-    return HEIGHT_BASE_M + np.asarray(v, np.float64) * HEIGHT_STEP_M
-
-
-def load_levels(gen: Path = GEN):
-    """[(cell, n, heights float64 m (n, n), water 0..1 (n, n))] from the generated files."""
-    meta = json.loads((gen / "teton_distant.json").read_text(encoding="utf-8"))
-    out = []
-    for lv in meta["levels"]:
-        h = np.asarray(Image.open(gen / lv["heights"]), dtype=np.uint16)
-        w = np.asarray(Image.open(gen / lv["water"]), dtype=np.float64) / 255.0
-        if h.shape != (lv["n"], lv["n"]) or w.shape != h.shape:
-            raise RuntimeError(f"{lv['heights']}: expected {lv['n']} x {lv['n']} samples, got {h.shape}")
-        out.append((float(lv["cell_m"]), int(lv["n"]),
-                    meta["height_base_m"] + h.astype(np.float64) * meta["height_step_m"], w))
-    return meta, out
 
 
 def playable_heights(step: int = 40, gen: Path = GEN):

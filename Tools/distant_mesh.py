@@ -14,9 +14,11 @@ frame: X east, Y south, Z = (elevation - ref_elev) * 100):
   own height there (the landscape's Nanite mesh has a vertex every 5 m), or at the water
   level where the edge crosses a lake. So the distant terrain starts exactly where the
   landscape ends.
-- Apron: a second loop APRON_M inside the edge, under the landscape (the lowest playable
-  height near it, less APRON_DROP_M). If the landscape's edge and the rim ever part, the
-  gap shows the apron, not the sky.
+- Curtain and apron: two loops CURTAIN_M and APRON_M inside the edge, each vertex the rim
+  vertex moved straight inward (clamped at the corners), APRON_DROP_M under the lowest
+  landscape within APRON_REACH_M. The strip from the rim drops almost vertically, and
+  stays under the landscape (and, in a lake, under the water level at the edge); if the
+  landscape's edge and the rim ever part, the gap shows ground, not the sky.
 - Rings of grid quads, coarser further out (RINGS: 100 m cells to 20 km from the centre,
   200 m to 40 km, 400 m to 99.6 km), joined to each other and to the rim by strips of
   triangles that zip two loops of different spacing together.
@@ -26,11 +28,14 @@ frame: X east, Y south, Z = (elevation - ref_elev) * 100):
   horizon with the ring's edge against it.
 
 Heights: the 100 m data is smoother than the playable map's 10 m data, so along the edge
-the two differ (a few metres, tens on cliffs). The difference at the rim, smoothed along
-the edge over DELTA_SMOOTH_M, is added to the distant heights and fades out over
-DELTA_FADE_M, so there is no step at the seam. Then the Earth's curvature: every vertex
-drops by d^2 / (2 R), d its distance from the playable square (0 at the edge, so the flat
-playable map and the ring meet; about 640 m at the ring's outer edge).
+the two differ (5 m on average, up to about 60 m on cliffs). The difference at the rim,
+smoothed along the edge over DELTA_SMOOTH_M, is added to the distant heights and fades out
+over DELTA_FADE_M; what the smoothing leaves is added in full on the first ring's inner
+loop and fades out over RESIDUAL_FADE_M. So the first ring meets the rim the way the 100 m
+data slopes there (within 0.1 m). Then the Earth's curvature: every vertex drops by
+d^2 / (2 R), d its distance from the playable square (0 at the edge, so the flat playable
+map and the ring meet; 629 m at the ring's outer edge straight out from a side, 1258 m at
+its corners). The material adds the drop back for its elevation rules.
 
 What the ground is made of, for the material (build_distant.py): per vertex, the terrain
 material's four layer weights (grass, dirt, rock, snow) and the forest share, plus the lake
@@ -43,7 +48,8 @@ vertex takes its own edge cell's values; further out they come from a table fitt
 playable map per ring (the mean values of the map's 100 m blocks by elevation and by
 slope measured at the ring's cell size), blended in over DELTA_FADE_M. The editor puts them in the mesh's UV
 channels (see UWildernessBuildLibrary::BuildDistantTerrainMesh). Normals come from the
-final heights (central differences); the rim and apron take the playable heightmap's normal.
+final heights (central differences); the rim takes the playable heightmap's normal, the
+curtain and apron point straight up.
 
 Run:  Tools/.venv/bin/python -I Tools/distant_mesh.py
 """
@@ -60,7 +66,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ground_cover  # noqa: E402
-import prepare_distant  # noqa: E402
+import distant_grids  # noqa: E402
 from nature_placement import point_in_polygon  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,9 +74,15 @@ GEN = ROOT / "SourceData/generated"
 OUT_DIR = ROOT / "Saved/Distant"
 OUT_BIN = OUT_DIR / "distant_mesh.bin"
 
-RIM_STEP_M = 5.0
+# The rim's vertex spacing: the landscape's own (quad_m).
+RIM_STEP_M = 2.5
+# Under the landscape: a steep curtain from the rim down to CURTAIN_M inside, then a strip
+# to the apron APRON_M inside, every vertex APRON_DROP_M below the lowest landscape within
+# APRON_REACH_M of it (which covers every triangle it is part of).
+CURTAIN_M = 0.5
 APRON_M = 20.0
 APRON_DROP_M = 3.0
+APRON_REACH_M = 30.0
 # (level cell m, inner half-width m, outer half-width m); both multiples of the cell.
 RINGS = ((100.0, 10200.0, 20000.0), (200.0, 20400.0, 40000.0), (400.0, 40800.0, 99600.0))
 # Past the data the skirt runs on to SKIRT's last half-width (the horizon from the highest
@@ -82,6 +94,10 @@ SKIRT_SMOOTH_M = 8000.0
 SKIRT_SETTLE_M = 30000.0
 DELTA_SMOOTH_M = 150.0
 DELTA_FADE_M = 1000.0
+# What the 150 m smoothing leaves of the rim's difference is added in full on the first
+# ring's inner loop (40 m out) and faded out over the next RESIDUAL_FADE_M, so the first
+# ring meets the rim with the 100 m data's own slope instead of a step of up to 55 m.
+RESIDUAL_FADE_M = 200.0
 # The sky atmosphere's planet radius (Unreal's default bottom radius), so the ring curves
 # away like the planet under the sky.
 EARTH_RADIUS_M = 6360000.0
@@ -374,16 +390,23 @@ class MeshBuilder:
         return np.arange(start, self.count)
 
     def triangles(self, tris):
+        """Add a group of triangles, all wound the same way round (either way)."""
         self.tris.append(np.asarray(tris, np.int64))
 
     def finish(self):
         pos = np.concatenate(self.pos)
+        # Within a group every triangle must wind the same way before orient_up evens them
+        # out: one that winds the other way is folded over its neighbours.
+        folded = 0
+        for group in self.tris:
+            _, cross = orient_up(group, pos[:, :2])
+            folded += int(min((cross > 0).sum(), (cross < 0).sum()))
         tris = np.concatenate(self.tris)
         tris, cross = orient_up(tris, pos[:, :2])
         if (np.abs(cross) < 1e-3).any():
             raise RuntimeError(f"{int((np.abs(cross) < 1e-3).sum())} degenerate triangle(s)")
         return {"pos": pos, "nrm": np.concatenate(self.nrm), "col": np.clip(np.concatenate(self.col), 0, 1),
-                "water": np.clip(np.concatenate(self.water), 0, 1), "tris": tris}
+                "water": np.clip(np.concatenate(self.water), 0, 1), "tris": tris, "folded": folded}
 
 
 def stitch(builder: MeshBuilder, ids_a, t_a, ids_b, t_b):
@@ -394,6 +417,38 @@ def stitch(builder: MeshBuilder, ids_a, t_a, ids_b, t_b):
         loop, idx = z[:, k, 0], z[:, k, 1]
         tri[:, k] = np.where(loop == 0, ids_a[np.minimum(idx, len(ids_a) - 1)], ids_b[np.minimum(idx, len(ids_b) - 1)])
     builder.triangles(tri)
+
+
+INWARD = np.array([[0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]])  # per side of square_loop
+
+
+def inset_loop(xy, t, dist, half):
+    """Each point of a square_loop moved dist inward, square to its side and clamped to the
+    smaller square (so points near a corner meet at its corner). Returns the distinct points
+    in order and, per input point, the index of its point."""
+    p = np.clip(xy + INWARD[np.floor(t).astype(np.int64) % 4] * dist, -(half - dist), half - dist)
+    key = np.rint(p * 1000).astype(np.int64)
+    new = np.ones(len(p), bool)
+    new[1:] = (key[1:] != key[:-1]).any(axis=1)
+    index = np.cumsum(new) - 1
+    points = p[new]
+    if (key[-1] == key[0]).all():   # the last points share the first one's
+        index[index == index[-1]] = 0
+        points = points[:-1]
+    return points, index
+
+
+def strip(builder: MeshBuilder, outer_ids, inner_ids, index):
+    """Triangles between a loop and its inset_loop (index from inset_loop)."""
+    n = len(outer_ids)
+    i = np.arange(n)
+    j = (i + 1) % n
+    a, bb = outer_ids[i], outer_ids[j]
+    c, d = inner_ids[index[i]], inner_ids[index[j]]
+    same = index[i] == index[j]
+    builder.triangles(np.concatenate([np.stack([a[same], bb[same], c[same]], 1),
+                                      np.stack([a[~same], bb[~same], d[~same]], 1),
+                                      np.stack([a[~same], d[~same], c[~same]], 1)]))
 
 
 def curvature_drop_m(x, y, half):
@@ -442,7 +497,7 @@ def fade(d, length):
 
 def build(gen: Path = GEN):
     playable = Playable(gen)
-    _, levels = prepare_distant.load_levels(gen)
+    _, levels = distant_grids.load_levels(gen)
     by_cell = {cell: (n, h, w) for cell, n, h, w in levels}
     grid = ground_cover.Grid.load(gen)
     layers_tex, cover_tex = ground_cover.build(grid)
@@ -465,27 +520,36 @@ def build(gen: Path = GEN):
     rim_water = (~np.isnan(level)).astype(np.float64)
     rim_ids = b.add(np.column_stack([rim_xy * 100, (rim_z - ref) * 100]), rim_n, rim_cov, rim_water)
 
-    # Apron: under the landscape, APRON_M inside.
-    ap_xy, ap_t = square_loop(half - APRON_M, RIM_STEP_M)
-    ar, ac = playable.index(ap_xy[:, 0], ap_xy[:, 1])
-    # The lowest playable height within APRON_M + 10 m of each point (out to the rim).
-    reach = int(round((APRON_M + 10.0) / playable.quad))
-    zmin = np.full(len(ap_xy), np.inf)
-    for dr in range(-reach, reach + 1):
-        for dc in range(-reach, reach + 1):
-            r2 = np.clip(ar + dr, 0, playable.n - 1)
-            c2 = np.clip(ac + dc, 0, playable.n - 1)
-            zmin = np.minimum(zmin, playable.elev(r2, c2))
-    ap_z = zmin - APRON_DROP_M
-    ap_n = playable.normals(ap_xy[:, 0], ap_xy[:, 1])
-    ap_ids = b.add(np.column_stack([ap_xy * 100, (ap_z - ref) * 100]), ap_n,
+    # Under the landscape: the curtain, then the apron (see CURTAIN_M).
+    reach = int(round(APRON_REACH_M / playable.quad))
+
+    def below_landscape(xy):
+        r0, c0 = playable.index(xy[:, 0], xy[:, 1])
+        zmin = np.full(len(xy), np.inf)
+        for dr in range(-reach, reach + 1):
+            for dc in range(-reach, reach + 1):
+                zmin = np.minimum(zmin, playable.elev(np.clip(r0 + dr, 0, playable.n - 1),
+                                                      np.clip(c0 + dc, 0, playable.n - 1)))
+        return zmin - APRON_DROP_M
+
+    cu_xy, cu_index = inset_loop(rim_xy, rim_t, CURTAIN_M, half)
+    if len(cu_xy) != len(rim_xy):
+        raise RuntimeError("the curtain loop lost points")
+    up = np.tile([0.0, 0.0, 1.0], (len(cu_xy), 1))
+    cu_ids = b.add(np.column_stack([cu_xy * 100, (below_landscape(cu_xy) - ref) * 100]), up,
+                   ground.at(cu_xy[:, 0], cu_xy[:, 1]), np.zeros(len(cu_xy)))
+    strip(b, rim_ids, cu_ids, cu_index)
+    ap_xy, ap_index = inset_loop(rim_xy, rim_t, APRON_M, half)
+    up = np.tile([0.0, 0.0, 1.0], (len(ap_xy), 1))
+    ap_ids = b.add(np.column_stack([ap_xy * 100, (below_landscape(ap_xy) - ref) * 100]), up,
                    ground.at(ap_xy[:, 0], ap_xy[:, 1]), np.zeros(len(ap_xy)))
-    stitch(b, ap_ids, ap_t, rim_ids, rim_t)
+    strip(b, cu_ids, ap_ids, ap_index)
 
     # Height correction along the rim: playable minus the 100 m data, smoothed along the edge.
     n0, h0, _ = by_cell[RINGS[0][0]]
     rim_coarse = sample_level(h0, n0, RINGS[0][0], rim_xy[:, 0], rim_xy[:, 1])
     delta = smooth_loop(rim_z - rim_coarse, DELTA_SMOOTH_M / RIM_STEP_M)
+    residual = rim_z - rim_coarse - delta
     rim_cov_smooth = np.stack([smooth_loop(rim_cov[:, k], 100.0 / RIM_STEP_M) for k in range(len(CHANNELS))], 1)
 
     prev_ids, prev_t = rim_ids, rim_t
@@ -498,7 +562,7 @@ def build(gen: Path = GEN):
         d_edge = np.hypot(np.maximum(np.abs(x) - half, 0), np.maximum(np.abs(y) - half, 0))
         t = rim_param(x, y, half)
         f = fade(d_edge, DELTA_FADE_M)
-        elev = h + loop_value_at(delta, t) * f
+        elev = h + loop_value_at(delta, t) * f + loop_value_at(residual, t) * fade(np.maximum(d_edge - (RINGS[0][1] - half), 0.0), RESIDUAL_FADE_M)
         z = elev - ref - curvature_drop_m(x, y, half)
         gy, gx = np.gradient(z, cell)
         nrm = normalize(np.stack([-gx, -gy, np.ones_like(gx)], -1))
@@ -547,6 +611,7 @@ def build(gen: Path = GEN):
     mesh = b.finish()
     mesh["stats"] = stats
     mesh["delta"] = (float(np.abs(rim_z - rim_coarse).mean()), float(np.abs(delta).max()))
+    mesh["rim"] = (rim_xy, rim_z)
     return mesh
 
 

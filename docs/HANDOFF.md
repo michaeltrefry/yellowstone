@@ -22,7 +22,8 @@ with hardware ray tracing, Lumen and Nanite (see *Mac notes*).
   textures it falls back to the earlier plain colours. See *Textured ground and grass*.
 - **Sky.** Sun from the east (morning light on the Tetons' east face), Sky
   Atmosphere, volumetric clouds, real-time sky light, height fog with volumetric
-  fog, and an unbound post-process volume.
+  fog, and an unbound post-process volume. The clouds cast moving shadows on the
+  ground, grass and trees (WILD-16, see *Cloud shadows*).
 - **Lakes.** 14 lakes: Jackson, Jenny, Leigh, and every alpine lake over
   0.03 km². Each is a UE Water plugin lake (`AWaterBodyLake`) in one
   `WaterZone` covering the map:
@@ -86,7 +87,7 @@ Useful views:
 
 | Path | What |
 | --- | --- |
-| `Source/Wilderness/` | Runtime: character, movement/swimming, lake actor, game mode. Headers at the module root (exported via `PublicIncludePaths`). |
+| `Source/Wilderness/` | Runtime: character, movement/swimming, lake actor, game mode, cloud shadows (`UWildernessCloudShadows`). Headers at the module root (exported via `PublicIncludePaths`). |
 | `Source/WildernessEditor/` | `UWildernessBuildLibrary`, called from Python as `unreal.WildernessBuildLibrary`. It covers landscape import from .r16, streaming toggle and streaming grid with HLOD setup, height sampling, mesh lake surfaces, and Water-plugin lakes and their waves. |
 | `Tools/prepare_terrain.py` | DEM GeoTIFF → `SourceData/generated/` (heightmap .r16, `teton_terrain.json` with landmarks and lake outlines, preview PNG). Finds lakes as hydro-flattened areas and carves their beds. |
 | `Tools/prepare_vegetation.py` | LANDFIRE 2025 vegetation type map (30 m) → `SourceData/generated/teton_vegetation.png` (class map on the landscape grid, 10 m cells), `teton_vegetation.json` (legend, grid mapping, EVT → class table, lake check) and two preview PNGs. Fetches its two source files on the first run. See *Vegetation map*. |
@@ -104,6 +105,7 @@ Useful views:
 | `Tools/ground_cover.py` | The ground maps (plain Python, numpy + Pillow) → `Saved/Ground/`: what the ground is made of and how dense each kind of grass grows, from the class map and the lake outlines; `--snow` prepares the Windswept Snow textures; `--check-lakes` tests a game run's grass against the lake outlines. Tests: `python3 Tools/test_ground_cover.py`. See *Textured ground and grass*. |
 | `Tools/build_ground.py` + `build_ground.sh` | The terrain material, its instance, the ground maps' textures and the landscape grass types (called by `build_tetons.py`; the .sh rebuilds only the ground of a saved map, about 4 min for the Tetons, 1 min for the test map). |
 | `Tools/build_nature.py` + `build_nature.sh` | Builds the forests and rocks into the open map from `placement.bin` (called by `build_tetons.py`; the .sh rebuilds only the nature of the saved map, about 3 min). |
+| `Tools/build_cloud_shadows.py` + `build_cloud_shadows.sh` | The two cloud-shadow materials, `/Game/Terrain/M_CloudShadowMap` and `M_CloudShadowLight` (called by `build_tetons.py`; the .sh rebuilds only them, about 35 s). See *Cloud shadows*. |
 | `Tools/check_nature.py` + `check_nature.sh` | Read-only check of the saved map's forests and rocks: counts, collision test, lake count. |
 | `Tools/streaming.py` + `streaming.sh` | World Partition streaming setup (grid, loading range, HLOD layer, which actors stream). `build_tetons.py` and `build_nature.py` call it; the .sh applies it to a saved map without rebuilding. See *Streaming and HLODs*. |
 | `Tools/build_hlods.sh` | Builds the map's HLODs locally (about 4 min). Run after every map or nature build, and once in a fresh clone. `build_tetons.sh` / `.ps1` run it at the end. |
@@ -447,6 +449,73 @@ nothing; the failure comes from the collision-response count. `build_tetons.sh` 
 Tools/build_nature.sh` grows its forest: the builds save a map under `/Game/Test/` (with its
 external actors and HLOD layers) only when that map is the one being built, and never a
 Fab pack folder.
+
+## Cloud shadows (WILD-16)
+
+The engine's cloud shadow map is off (`r.VolumetricCloud.ShadowMap=0`, about 3 ms, see
+*Frame rate*). The game draws its own, cheaper cloud shadows instead. They dim only the
+sun's direct light, on everything the sun lights: terrain, grass and trees. Pack materials
+need no edits.
+
+**How it works.** `UWildernessCloudShadows` (`Source/Wilderness/WildernessCloudShadows.*`)
+is a world subsystem in game and PIE worlds.
+
+1. At BeginPlay it finds the atmosphere sun and the volumetric cloud. It copies the cloud
+   material's layout, noise, wind, coverage and density parameters and textures into a
+   dynamic instance of `/Game/Terrain/M_CloudShadowMap`.
+2. Every 0.1 game seconds it draws that material into a 512 x 512 render target
+   (RGBA16f). The target covers 40 km x 40 km of the plane Z = 0, in sun-ray space: each
+   texel holds the light that gets through the cloud layer along one sun ray, from a
+   16-step march through the layer (5–15 km). The march uses the cloud material's own
+   density formula, textures and wind, so the shadows sit under the clouds and move with
+   them. The window is centred where the camera's sun ray meets Z = 0, snapped to whole
+   texels.
+3. `/Game/Terrain/M_CloudShadowLight` is the sun's light function. For each lit point it
+   follows the sun ray down to Z = 0 and reads the render target there. It fades to no
+   shadow over the outer 10% of the window.
+
+`Tools/build_cloud_shadows.py` (or `.sh`, about 35 s) builds both materials;
+`build_tetons.py` calls it. The cloud material's density formula is copied by hand into
+`CLOUD_HLSL` there: if the sky's cloud material changes, change that too.
+
+**Off switch.** The console variable `wild.CloudShadows` (default 1). Set it to 0, live or
+in `-ExecCmds`, and the sun loses its light function. Use it for A/B runs, for example
+`EXTRA_CMDS='wild.CloudShadows 0' Tools/view_check.sh sagebrush_flats`.
+
+**Cost.** Interleaved CSV runs at sagebrush_flats, 5 pairs each, 8 s measured after 15 s
+(GPU frame ms, median of the frames under 20 ms; see the note below):
+
+| Shadow map redraw | On | Off | Difference |
+|---|---|---|---|
+| Every frame (first version) | 11.38, 11.56, 11.60, 11.72, 11.63 (mean 11.58) | 11.20, 11.17, 11.21, 11.26, 11.27 (mean 11.22) | +0.36 ms |
+| Every 0.1 s (shipped) | 11.34, 11.30, 11.35, 11.46, 11.31 (mean 11.35) | 11.17, 11.28, 11.28, 11.32, 11.26 (mean 11.26) | +0.09 ms |
+
+Light function alone (no redraws) measured 11.25 ms against 11.24 ms off (one run each); the shadow-map
+draw is the cost. Other jobs on this Mac used the GPU during these runs: 16 of the 20 runs
+had several seconds of 100–300 ms frames, on and off runs alike. When that stretch covered
+the second half of a run, its plain median went to 81–88 ms (two on runs). The median of
+frames under 20 ms leaves those stretches out.
+
+**Where shadows show.** They follow the real clouds, so a view can stay in full sun for a
+minute or more. Within 1.5 km of sagebrush_flats, shadows covered the ground at about
+70–130, 200–240, 300–365, 650–710, 940–985, 1050–1095 and 1155–1200 game seconds after
+start (one run). The shadows are a few kilometres across with edges a few hundred metres
+wide. From the ground, the near ground is either in a shadow or out of it; auto exposure
+then evens out the brightness, so a shadow shows mostly as flatter light and fainter tree
+shadows (sagebrush_flats at 100 s). Shadow shapes show from higher up, for example
+`-ViewFrom=562800,0,40000,-20,150.2` (300 m above sagebrush_flats) at 222 s and 228 s. To
+find such times for another view, run the game with `"-ExecCmds=slomo 10"`: game time,
+the clouds and the shadows all run 10 times faster.
+
+**Limits.**
+
+- The march ignores the cloud material's storm clouds, third noise, cloud mask and
+  layout rotation; the subsystem logs a warning if the rotation or storm amount is not 0.
+- Planet curvature is ignored (a flat layer over Z = 0). 20 km from the camera this moves a
+  shadow by about 70 m, one texel.
+- One texel is 78 m; the shadows are soft and have no sharp cloud edges.
+- Between 16 and 20 km from the camera's sun ray, the shadows fade out.
+- Game worlds only: the editor viewport shows no cloud shadows.
 
 ## Mac notes
 
@@ -830,7 +899,7 @@ sagebrush_flats, compared with a default run in the same session:
 | Setting | GPU time saved | Why |
 |---|---|---|
 | `r.VolumetricCloud.ViewRaySampleMaxCount=64` (default 768) | about 3 ms (19.0 vs 21.8 ms alone; 14.1 vs 16.8–18.4 ms in a later session) | Fewer ray-march steps on long rays towards the horizon. 256 and 128 saved 0 and about 1 ms. |
-| `r.VolumetricCloud.ShadowMap=0` | 2.8 ms (14.3 → 11.4 ms with the other settings) | Turns off the cloud shadow map on the sun. No cloud shadow was visible on the ground at any test view (photos differ by under 2/255 on average). Set it to 1 to bring cloud shadows back. Re-check this with foliage in place (WILD-7): moving cloud shadows may show on trees and grass where they did not on bare terrain. |
+| `r.VolumetricCloud.ShadowMap=0` | 2.8 ms (14.3 → 11.4 ms with the other settings) | Turns off the cloud shadow map on the sun. No cloud shadow was visible on the ground at any test view (photos differ by under 2/255 on average). The game now draws cheaper moving cloud shadows itself (WILD-16, see *Cloud shadows*). |
 | `r.SkyLight.RealTimeReflectionCapture.VolumetricCloudResolutionDivider=2` and `...TimeSlice.SkyCloudCubeFacePerFrame=1` | about 0 ms on average; 1% low 43 → 52 fps in a single-setting A/B run (the final tables below include all three settings) | The real-time sky light capture traced clouds in all six cube faces on its update frames, which made the periodic slow frames. |
 
 All three together: 11.4 ms against 16.8–19.1 ms for default runs (about 6–7 ms,

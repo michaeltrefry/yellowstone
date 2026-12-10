@@ -109,6 +109,12 @@ private:
 	bool bAwaitingView = false;
 	TEnumAsByte<EMovementMode> ViewMovementMode = MOVE_Flying;
 
+	/** -ViewWalk=Seconds: once on the ground, walk forward (backwards if negative) for that long,
+	 *  for photos taken while or after the camera moves. WalkUntil is the game time it stops;
+	 *  < 0 until landed. */
+	float ViewWalkSeconds = 0.f;
+	double ViewWalkUntil = -1.0;
+
 	/** When the player started waiting for the world to stream in (game seconds), for the spawn log. */
 	double StreamingWaitStart = 0.0;
 

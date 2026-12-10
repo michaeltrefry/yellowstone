@@ -113,6 +113,8 @@ void AWildernessCharacter::BeginPlay()
 		bAwaitingView = true;
 		// -ViewDrop: fall from there instead (e.g. into a lake, to check swimming).
 		ViewMovementMode = FParse::Param(FCommandLine::Get(), TEXT("ViewDrop")) ? MOVE_Falling : MOVE_Flying;
+		// -ViewWalk=Seconds (with -ViewDrop): once landed, walk forward for that long (backwards if negative).
+		FParse::Value(FCommandLine::Get(), TEXT("ViewWalk="), ViewWalkSeconds);
 	}
 	else
 	{
@@ -576,6 +578,18 @@ void AWildernessCharacter::Tick(float DeltaSeconds)
 			const double GroundZ = GroundBelow(GetActorLocation(), What);
 			UE_LOG(LogTemp, Display, TEXT("Wilderness: view Z=%.0f, ground hit Z=%.0f (%s) after %.1f s of streaming"),
 				GetActorLocation().Z, GroundZ, *What, Now - StreamingWaitStart);
+		}
+	}
+
+	if (ViewWalkSeconds != 0.f && GetCharacterMovement()->IsMovingOnGround())
+	{
+		if (ViewWalkUntil < 0.0)
+		{
+			ViewWalkUntil = Now + FMath::Abs(ViewWalkSeconds);
+		}
+		if (Now < ViewWalkUntil)
+		{
+			AddMovementInput(FRotator(0.f, GetControlRotation().Yaw, 0.f).Vector() * FMath::Sign(ViewWalkSeconds));
 		}
 	}
 

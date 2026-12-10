@@ -900,6 +900,9 @@ def build_material(ref_elev_m, ground_maps, grass_types):
     if not unreal.WildernessBuildLibrary.connect_material_displacement(relief, ""):
         raise RuntimeError("could not connect the relief node to Displacement")
     mat.set_editor_property("enable_tessellation", True)
+    # The game draws the whole Nanite landscape with MI_TetonTerrain itself, not each
+    # component's own instance (UWildernessNaniteLandscape), so it needs Nanite shaders.
+    mat.set_editor_property("used_with_nanite", True)
     # Centre 0: the texture heights only raise the ground, so where the relief fades out
     # (and on clusters Nanite draws without tessellation) the surface is exactly the terrain.
     # The magnitude is in the landscape mesh's units: divided by its Z scale, flat ground

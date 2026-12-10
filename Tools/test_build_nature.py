@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Unit tests for build_nature.own_roots / is_own and configure's draw distances:
+"""Unit tests for build_nature.own_roots / is_own, configure's draw distances and gather's
+billboard groups:
 python3 Tools/test_build_nature.py.
 build_nature runs in the editor; a stand-in `unreal` module lets it import here."""
 import os
 import sys
+import types
 import unittest
 from unittest import mock
 
@@ -52,6 +54,7 @@ class FakeISM:
     def __init__(self):
         self.props = {}
         self.materials = {}
+        self.profile = None
 
     def set_editor_property(self, name, value):
         self.props[name] = value
@@ -60,7 +63,7 @@ class FakeISM:
         return self.props.get(name, {"visible": True, "hidden_in_game": False}.get(name, 0))
 
     def set_collision_profile_name(self, name):
-        pass
+        self.profile = name
 
     def set_material(self, slot, mat):
         self.materials[slot] = mat
@@ -74,8 +77,8 @@ HIDDEN = object()
 
 
 class DrawDistances(unittest.TestCase):
-    """Billboards start drawing where the near trees stop (WILD-21), without their top card
-    out to TOP_CARD_M. The near limit of an instanced mesh is its min draw distance; its
+    """Billboards start drawing at BILLBOARD_START_M, inside the near trees' NEAR_END_M, and
+    without their top card out to TOP_CARD_M (WILD-21). The near limit of an instanced mesh is its min draw distance; its
     start cull distance is where instances begin to fade out, so it must not carry the
     near limit."""
 
@@ -109,6 +112,34 @@ class DrawDistances(unittest.TestCase):
         self.assertNotIn(TOP_SLOT, comp.materials)
         self.assertNotIn("instance_start_cull_distance", comp.props)
 
+    def test_band_leaves_ray_tracing_and_distance_fields_to_the_far_component(self):
+        band, far = self.component("band"), self.component("far")
+        self.assertIs(band.props["visible_in_ray_tracing"], False)
+        self.assertIs(band.props["affect_distance_field_lighting"], False)
+        self.assertNotIn("visible_in_ray_tracing", far.props)
+        self.assertNotIn("affect_distance_field_lighting", far.props)
+
+    def test_collision_and_shadows(self):
+        """Visual meshes never collide (the hidden colliders do); every pine component casts
+        shadows, the band too (the far component casts none nearer than TOP_CARD_M)."""
+        for what, profile, shadow in (("near", "NoCollision", True), ("band", "NoCollision", True),
+                                      ("far", "NoCollision", True), ("collider", "BlockAll", False)):
+            with self.subTest(what=what):
+                comp = self.component(what)
+                self.assertEqual(comp.profile, profile)
+                self.assertIs(comp.props["cast_shadow"], shadow)
+
+    def test_check_nature_tells_the_band_from_the_far_billboards(self):
+        self.assertTrue(bn.is_band(self.component("band")))
+        for what in ("far", "near", "sapling"):
+            with self.subTest(what=what):
+                self.assertFalse(bn.is_band(self.component(what)))
+
+    def test_top_card_slot_matches_any_case(self):
+        self.assertEqual(bn.top_card_slot(["Right_baked", "Front_baked", "Top_baked"]), 2)
+        self.assertEqual(bn.top_card_slot(["right_baked", "TOP_BAKED"]), 1)
+        self.assertIsNone(bn.top_card_slot(["Right_baked", "Front_baked"]))
+
     def test_billboards_without_a_top_card_start_at_the_billboard_start(self):
         props = self.configure("far", top_slot=None)
         self.assertEqual(props["instance_min_draw_distance"], int(bn.BILLBOARD_START_M * 100))
@@ -140,6 +171,29 @@ class DrawDistances(unittest.TestCase):
                 comp = self.component(what, kind, has_far)
                 with mock.patch.object(streaming.unreal, "InstancedStaticMeshComponent", FakeISM):
                     self.assertEqual(streaming.hlod_use(comp), use)
+
+
+class GatherBillboards(unittest.TestCase):
+    """gather() puts each full-size pine's billboard in a far group, and in a band group too
+    when the billboard has a top card to hide."""
+
+    def groups(self, top_slot):
+        near = types.SimpleNamespace(path="/near", height=1500.0)
+        far = types.SimpleNamespace(path="/far", height=1500.0, top_slot=top_slot)
+        meshes = types.SimpleNamespace(kinds={"lodgepole_pine": ([near], [], [far])},
+                                       table={"lodgepole_pine": {"collision": False}}, collider=None)
+        # x, y, quaternion, scale, sink, variant, role (0: full size)
+        placement = {"lodgepole_pine": [1000.0, 2000.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.5, 0.0]}
+        cells, counts, _ = bn.gather(placement, meshes, None)
+        self.assertEqual(counts, {"lodgepole_pine": 1})
+        (groups,) = cells.values()
+        return {key: len(v) for key, v in groups.items()}
+
+    def test_billboard_with_a_top_card_gets_a_band(self):
+        self.assertEqual(self.groups(2), {("near", "/near"): 1, ("band", "/far"): 1, ("far", "/far"): 1})
+
+    def test_billboard_without_a_top_card_gets_no_band(self):
+        self.assertEqual(self.groups(None), {("near", "/near"): 1, ("far", "/far"): 1})
 
 
 if __name__ == "__main__":

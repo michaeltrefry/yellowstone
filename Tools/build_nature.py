@@ -125,10 +125,22 @@ class MeshInfo:
         # The material slot of a billboard's horizontal top card, or None.
         self.top_slot = None
         if isinstance(self.asset, unreal.StaticMesh):
-            names = [str(m.material_slot_name) for m in self.asset.get_editor_property("static_materials")]
-            self.top_slot = names.index(TOP_CARD_SLOT) if TOP_CARD_SLOT in names else None
+            self.top_slot = top_card_slot(
+                [str(m.material_slot_name) for m in self.asset.get_editor_property("static_materials")])
         self.centre = tuple((l + h) * 0.5 for l, h in zip(self.lo, self.hi))
         self.height = self.size[2]
+
+
+def top_card_slot(names):
+    """Index of the material slot named TOP_CARD_SLOT (any case) in names, or None."""
+    lower = [n.lower() for n in names]
+    return lower.index(TOP_CARD_SLOT.lower()) if TOP_CARD_SLOT.lower() in lower else None
+
+
+def is_band(comp):
+    """True for a band component: billboards drawn near without their top card."""
+    return (comp.get_editor_property("instance_min_draw_distance") == int(BILLBOARD_START_M * 100)
+            and comp.get_editor_property("instance_end_cull_distance") == int(TOP_CARD_M * 100))
 
 
 _hidden = []
@@ -272,6 +284,13 @@ class Meshes:
             else:
                 full, small = near, near
             far = [m for m in (MeshInfo(p, fix_materials) for p in found[name]["far"]) if m.asset is not None]
+            for m in far:
+                if m.top_slot is None:
+                    # Then that billboard has no band and draws whole from BILLBOARD_START_M,
+                    # so its top card (if it has one under another name) shows as a disc.
+                    unreal.log_warning(f"Wilderness nature: WARNING {name}: far mesh {m.path} has no "
+                                       f"'{TOP_CARD_SLOT}' material slot; its top card is not hidden "
+                                       f"within {TOP_CARD_M:.0f} m")
             self.kinds[name] = (full, small, far)
             log(f"{name}: {len(full)} full-size, {len(small)} sapling, {len(far)} far meshes")
         self.by_path = {m.path: (k, m) for k, v in self.kinds.items() for group in v for m in group}
@@ -366,6 +385,11 @@ def configure(comp, what, settings, mesh_info, has_far):
     if what == "band":
         comp.set_material(mesh_info.top_slot, hidden_material())
         start_m, end_m = BILLBOARD_START_M, TOP_CARD_M
+        # The far component already puts the same trees into ray tracing and the distance
+        # fields. The band keeps cast_shadow: shadows follow the draw distances, and the far
+        # component casts none nearer than TOP_CARD_M.
+        comp.set_editor_property("visible_in_ray_tracing", False)
+        comp.set_editor_property("affect_distance_field_lighting", False)
     if what in ("far", "mid"):
         # Both the HISM and the Nanite proxies ignore the draw distances unless an end
         # distance is set too, so far meshes would also draw up close.

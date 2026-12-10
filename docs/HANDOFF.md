@@ -246,8 +246,11 @@ see *Traps*). Out to `TOP_CARD_M` (120 m) each billboard draws from a second com
 (the "band") whose horizontal top card (material slot `Top_baked`) is drawn with our own
 invisible material `/Game/Nature/M_HiddenCard` (masked, opacity 0; `build_nature.py`
 makes it): from the ground that card reads as a flat disc across the trunk. Past 120 m
-the billboards keep it, so forest seen from above still has crowns. Only the far
-component goes into the HLOD merge (`streaming.hlod_use`); saplings of tree kinds stop drawing at
+the billboards keep it, so forest seen from above still has crowns. The band casts
+shadows but stays out of ray tracing and the distance fields, which the far component
+already covers; `build_nature.py` warns if a pine billboard has no `Top_baked` slot (its
+card would show again). Only the far component goes into the HLOD merge
+(`streaming.hlod_use`); saplings of tree kinds stop drawing at
 `SAPLING_END_M` (35 m) and get no billboard; boulders, scree and cliff rock stop at their
 `cull_m`. Every billboard draws until its cell streams out (`FAR_THIN_KEEP` = 1.0); before
 streaming (WILD-6) only 20% of them drew past `FAR_THIN_M` (800 m), picked by a hash of

@@ -139,14 +139,14 @@ def main():
                     out.append(v.x)
                     out.append(v.y)
                 continue
+            if comp.get_collision_enabled() != unreal.CollisionEnabled.NO_COLLISION:
+                raise RuntimeError(f"{cell.get_actor_label()} {path}: visual mesh has collision")
             if path in far_paths:
                 # The band components hold the same billboards again, drawn nearer.
-                if comp.get_editor_property("instance_end_cull_distance") != int(build_nature.TOP_CARD_M * 100):
+                if not build_nature.is_band(comp):
                     far_count += len(locs)
                 continue
             kind = "+".join(sorted(kinds_of.get(path, ["unknown"])))
-            if comp.get_collision_enabled() != unreal.CollisionEnabled.NO_COLLISION:
-                raise RuntimeError(f"{cell.get_actor_label()} {path}: visual mesh has collision")
             counts[kind] = counts.get(kind, 0) + len(locs)
             role = "sapling" if (path in sapling_paths or kind == "aspen_young") else "full"
             samples.setdefault((kind, role), []).append((comp, len(locs)))

@@ -65,6 +65,9 @@ def hlod_use(comp):
     if not isinstance(comp, unreal.InstancedStaticMeshComponent):
         return None
     end = comp.get_editor_property("instance_end_cull_distance")
+    # The end limit also leaves out, on purpose, the "mid" billboards (FAR_THIN_KEEP < 1):
+    # they stop at build_nature.FAR_THIN_M (800 m), inside LOADING_RANGE_M, so merged they
+    # would put back in the HLODs the trees the cells have already stopped drawing.
     if comp.get_editor_property("instance_min_draw_distance") > 0:
         return "merge" if end == 0 or end > LOADING_RANGE_M * 100 else None
     if end == 0:

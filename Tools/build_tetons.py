@@ -112,6 +112,8 @@ def main():
         raise RuntimeError("landscape import failed")
     landscape.set_actor_label("Tetons")
     verify_heights(landscape, meta)
+    # Render the terrain through Nanite so its material's displacement shows (WILD-17).
+    build_ground.enable_nanite(landscape)
 
     build_sky()
     # The moving cloud shadows' materials (WILD-16); the game applies them to the sun.

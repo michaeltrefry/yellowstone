@@ -12,6 +12,7 @@ class UGerstnerWaterWaveGeneratorBase;
 class UGerstnerWaterWaves;
 class AWildernessLake;
 class UHLODLayer;
+class UMaterialExpression;
 class UMaterialInterface;
 
 /**
@@ -34,6 +35,23 @@ public:
 	static ALandscape* ImportLandscapeR16(const FString& HeightmapPath, int32 Verts, int32 QuadsPerSection,
 		int32 SectionsPerComponent, FVector Location, FVector Scale, UMaterialInterface* Material,
 		int32 GridSizeInComponents);
+
+	/**
+	 * Turn Nanite on or off for Landscape and all its streaming proxies. LODIndex is the landscape
+	 * LOD the Nanite meshes are made from (0 = every vertex, 1 = every second one). Turning it on
+	 * builds the Nanite meshes now. Returns the number of proxies whose Nanite mesh is built and up
+	 * to date (0 when turning it off), or -1 on an error, including any proxy left without an
+	 * up-to-date Nanite mesh.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static int32 SetLandscapeNanite(ALandscape* Landscape, bool bEnable, int32 LODIndex);
+
+	/**
+	 * Connect output FromOutputName ("" for the first) of FromExpression to its material's
+	 * Displacement input (Nanite tessellation), which Python's MaterialProperty enum leaves out.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static bool ConnectMaterialDisplacement(UMaterialExpression* FromExpression, const FString& FromOutputName);
 
 	/** Turn World Partition streaming on or off for the current editor world. */
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")

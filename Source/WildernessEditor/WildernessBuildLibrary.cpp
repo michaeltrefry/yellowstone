@@ -14,9 +14,11 @@
 #include "Landscape.h"
 #include "LandscapeEdit.h"
 #include "LandscapeEditLayer.h"
+#include "LandscapeEditTypes.h"
 #include "LandscapeInfo.h"
 #include "LandscapeProxy.h"
 #include "LandscapeSubsystem.h"
+#include "MaterialEditingLibrary.h"
 #include "Misc/FileHelper.h"
 #include "StaticMeshAttributes.h"
 #include "WaterBodyComponent.h"
@@ -128,6 +130,69 @@ ALandscape* UWildernessBuildLibrary::ImportLandscapeR16(const FString& Heightmap
 
 	UE_LOG(LogWildernessBuild, Display, TEXT("Imported %dx%d landscape from %s"), Verts, Verts, *HeightmapPath);
 	return Landscape;
+}
+
+int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bEnable, int32 LODIndex)
+{
+	UWorld* World = Landscape ? Landscape->GetWorld() : nullptr;
+	ULandscapeInfo* Info = Landscape ? Landscape->GetLandscapeInfo() : nullptr;
+	ULandscapeSubsystem* Subsystem = World ? World->GetSubsystem<ULandscapeSubsystem>() : nullptr;
+	// Both are protected: set them by reflection, as the details panel does.
+	FBoolProperty* EnableProperty = FindFProperty<FBoolProperty>(ALandscapeProxy::StaticClass(), TEXT("bEnableNanite"));
+	FIntProperty* LODProperty = FindFProperty<FIntProperty>(ALandscapeProxy::StaticClass(), TEXT("NaniteLODIndex"));
+	if (!Info || !Subsystem || !EnableProperty || !LODProperty)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("SetLandscapeNanite: no landscape info or subsystem, or the Nanite properties are missing"));
+		return -1;
+	}
+
+	// The proxies inherit these from the landscape; set them on each too, so every proxy
+	// package is dirtied and saved with the new value.
+	int32 NumProxies = 0;
+	Info->ForEachLandscapeProxy([&](ALandscapeProxy* Proxy)
+	{
+		Proxy->Modify();
+		EnableProperty->SetPropertyValue_InContainer(Proxy, bEnable);
+		LODProperty->SetPropertyValue_InContainer(Proxy, LODIndex);
+		FPropertyChangedEvent EnableEvent(EnableProperty);
+		Proxy->PostEditChangeProperty(EnableEvent);
+		FPropertyChangedEvent LODEvent(LODProperty);
+		Proxy->PostEditChangeProperty(LODEvent);
+		++NumProxies;
+		return true;
+	});
+
+	if (!bEnable)
+	{
+		UE_LOG(LogWildernessBuild, Display, TEXT("Nanite off on %d landscape proxies"), NumProxies);
+		return 0;
+	}
+
+	TArray<ALandscapeProxy*> Roots = {Landscape};
+	// Builds only the proxies whose Nanite mesh is missing or out of date.
+	Subsystem->BuildNanite(UE::Landscape::EBuildFlags::WriteFinalLog, Roots);
+
+	int32 NumUpToDate = 0;
+	Info->ForEachLandscapeProxy([&](ALandscapeProxy* Proxy)
+	{
+		NumUpToDate += (Proxy->HasNaniteComponents() && Proxy->IsNaniteMeshUpToDate()) ? 1 : 0;
+		return true;
+	});
+	UE_LOG(LogWildernessBuild, Display, TEXT("Nanite on (LOD %d): %d of %d landscape proxies have an up-to-date Nanite mesh"),
+		LODIndex, NumUpToDate, NumProxies);
+	if (NumUpToDate < NumProxies)
+	{
+		// A proxy without a Nanite mesh renders as the old landscape: no relief, different LOD.
+		UE_LOG(LogWildernessBuild, Error, TEXT("SetLandscapeNanite: %d landscape proxies have no up-to-date Nanite mesh"),
+			NumProxies - NumUpToDate);
+		return -1;
+	}
+	return NumUpToDate;
+}
+
+bool UWildernessBuildLibrary::ConnectMaterialDisplacement(UMaterialExpression* FromExpression, const FString& FromOutputName)
+{
+	return FromExpression && UMaterialEditingLibrary::ConnectMaterialProperty(FromExpression, FromOutputName, MP_Displacement);
 }
 
 bool UWildernessBuildLibrary::SetWorldStreamingEnabled(bool bEnabled)

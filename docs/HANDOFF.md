@@ -65,19 +65,27 @@ input assets.
   - F toggles autofocus (a line trace with eased focus).
 - Shutter: left click or Enter. Photos are PNGs saved to `~/Pictures/Wilderness`
   (on Windows, `%USERPROFILE%\Pictures\Wilderness`).
+- Map (**M**, or the gamepad's View / Back button): a full-screen map that pauses the game;
+  choose a point to go there (see *In-game map*).
 - Safety nets:
   - The player is held in place until ground exists under the spawn point.
-  - Falling below Z −500 m re-settles you on the ground.
+  - Falling below Z −500 m re-settles you on the ground (or, over a lake, at its surface).
 
 **Test and automation command-line flags** (for `-game` runs):
 
 | Flag | Effect |
 | --- | --- |
-| `-AutoPhoto -AutoPhotoDelay=N` | Take one photo after N s (default 12), quit at N+4. The log line `Wilderness photo: <path> at <loc> facing <rot>, FOV, <movement mode>` says where it went. |
-| `-MeasureFps=S` (with `-AutoPhoto`) | After the delay, measure the frame rate for S seconds, log `Wilderness fps: average A, 1% low L, worst frame W ms, ...`, then take the photo. |
+| `-AutoPhoto -AutoPhotoDelay=N` | Take one photo after N s (default 12), quit at N+4. The log line `Wilderness photo: <path> at <loc> facing <rot>, FOV, <movement mode>` says where it went. The seconds keep counting while the map pauses the game; a photo taken with the map open shows the map (with the UI) and its log line ends `map open, game paused, game time T s`. |
+| `-MeasureFps=S` (with `-AutoPhoto`) | After the delay, measure the frame rate for S seconds, log `Wilderness fps: average A, 1% low L, worst frame W ms, ...`, then take the photo. Counts unpaused seconds like `-AutoPhoto`, so with the map open (`-MapOpen`) it measures the map's frames, not the world's. |
 | `-ViewFrom=X,Y,Z,Pitch,Yaw` | Start at that world point (cm), hovering. |
 | `-ViewDrop` | With `-ViewFrom`: fall from there instead, for example into a lake to check swimming. |
 | `-ViewWalk=S` | With `-ViewDrop`: once on the ground, walk forward for S seconds (for photos taken while or after the camera moves). |
+| `-MapOpen=S` | Open the map S game seconds after start (with `-AutoPhoto` at a later delay, the photo shows it). |
+| `-MapTeleport=X,Y` | At `-MapTeleportAt=S` (default 8) open the map, put its cursor on world X, Y (cm) and confirm: the same code as a click. Logs `Wilderness: teleport ...` (where it landed and why: at the point, moved N m, or the fallback) and, once settled (3 s or more later), `Wilderness: teleport result ...` with the distance from the chosen point, standing (floor slope) or swimming, and whether the capsule overlaps anything. Anything but two numbers logs an error and does not teleport. |
+| `-MapInputTest=mouse` or `=gamepad` | With `-MapTeleport`: reach the point through simulated input instead (see *In-game map*). Logs `Wilderness map input test (...): PASS/FAIL ...` per step and `N passed, M failed`. |
+| `-TeleportTraceMiss` | Treat every teleport's ground sweep as a miss, to test the fallback. |
+
+The map's test flags (`-MapOpen`, `-MapTeleport`, `-MapInputTest`, `-TeleportTraceMiss`) are compiled out of shipping builds.
 
 Useful views:
 
@@ -112,6 +120,7 @@ Useful views:
 | `Tools/check_nature.py` + `check_nature.sh` | Read-only check of the saved map's forests and rocks: counts, collision test, lake count. |
 | `Tools/streaming.py` + `streaming.sh` | World Partition streaming setup (grid, loading range, HLOD layer, which actors stream). `build_tetons.py` and `build_nature.py` call it; the .sh applies it to a saved map without rebuilding. See *Streaming and HLODs*. |
 | `Tools/build_hlods.sh` | Builds the map's HLODs locally (about 4 min). Run after every map or nature build, and once in a fresh clone. `build_tetons.sh` / `.ps1` run it at the end. |
+| `Tools/make_map_image.py` + `import_map.py` / `import_map.sh` | The in-game map (WILD-19): the picture and data from `SourceData/generated` → `teton_map.png` / `.json` (plain Python, about 2 s), then imported as `/Game/Terrain/T_TetonMap` and `DA_TetonMap` (editor; `import_map.sh` takes about 20 s in all). `Tools/import_map.sh` runs both. Tests: `python3 Tools/test_make_map_image.py`. See *In-game map*. |
 | `Tools/install_hooks.sh` | One-time setup, `sh Tools/install_hooks.sh`: installs a pre-commit hook that runs `check_fab.py --staged`. |
 | `Tools/probe_tetons.py` | Read-only height probe of the saved map. |
 | `Tools/test_views.py` + `view_check.sh` | The five fixed test views (Jenny Lake shore, sagebrush flats, forest edge, alpine lake, Grand Teton slope) and the check that photographs each and logs its frame rate, rendered off-screen at exactly 1920x1080 with vsync off (`Tools/view_check.sh [view]`, about 4 min). Report and per-view game logs in `Saved/ViewCheck/`. "1% low" is the frame rate at the 99th-percentile frame time. `EXTRA_CMDS='cvar value,...'` appends console commands to the run, to A/B a setting without editing config (`WARMUP` / `MEASURE` set the seconds). |
@@ -329,8 +338,8 @@ own packages and leave these out.
 reports every cell within 50 m of the spawn point loaded and activated
 (`AWildernessCharacter::IsWorldLoadedAround`, a `UWorldPartitionSubsystem::IsStreamingCompleted`
 query), then set on the ground; a `-ViewFrom` view waits the same way before it flies or
-drops. Both log `Wilderness: spawn ...` and `Wilderness: view ... ground hit Z=...`
-(`LogTemp`, Display). The check runs every 0.1 s. After 30 s (`-SpawnWaitTimeout=s`) it logs
+drops. They log `Wilderness: spawn ...`, then `Wilderness: held at Z=... ground hit Z=...` (also
+after a map teleport) or `Wilderness: view ... ground hit Z=...` (`LogTemp`, Display). The check runs every 0.1 s. After 30 s (`-SpawnWaitTimeout=s`) it logs
 a warning, `... were not all activated after ...; falling back to the ground trace alone`,
 and sets the player on whatever ground the trace finds. To test that, give a radius past the
 loading range, which never completes: `-SpawnWaitTimeout=2 -SpawnStreamingRadius=10000000`. The collision guard (`UWildernessNatureCollision`) runs at each
@@ -648,6 +657,141 @@ ms / GPU ms.
   frame (`ShadowCacheInvalidationBehavior` `Always`, about 4 ms of GPU time in one run). The relief depends on
   the camera (fade and mip by distance), which the cache cannot track either; no visible
   error came from it in the photos. Photos: `Saved/WILD-17/S_rock_*.png` (not in git).
+
+## In-game map (WILD-19)
+
+**Using it.** **M** (or the gamepad's View / Back button, `Gamepad_Special_Left`) opens a
+full-screen map of the 20.32 km square and pauses the game. It shows the shaded relief, the
+lakes, the landmarks of `teton_terrain.json` and an orange arrow at the player pointing the way
+they face (yaw 0 is east, right on the map). Move the cursor with the mouse or the gamepad's
+left stick; a left click, Enter or the gamepad's A button (bottom face) takes you there, facing
+as before. M, Escape, View or B (right face) close the map. While the map is open it has the
+input focus (`FInputModeUIOnly`), so the game's own A (jump) and stick bindings do nothing; if
+something else takes the focus (switching apps, for example), the map takes it back on its next
+tick, so M / Escape / View / B still work.
+
+**Keys after the map closes** (`FWildernessMapInputGuard`, a Slate input pre-processor
+registered while the map is open and until it is no longer needed). The key or button that closed
+the map, and any other key pressed on the map and still held, are ignored until released: OS key
+repeats of a held M or View would otherwise reopen the map, a held gamepad A would jump, a held
+Enter would take a photo. The key that closed the map is also ignored if pressed again within
+0.3 s (`RepressSeconds`), so the second click of a double-click on the map does not take a photo.
+The confirm still happens on the press (mouse down, key down), not the release. Ignored presses
+are logged as `Wilderness map: ignored <key> ...`. Closing also happens when the character ends
+play or is unpossessed (`EndPlay`, `UnPossessed`), which unpauses the game and gives the input
+back to it.
+
+**Where you land** (`AWildernessCharacter::TravelTo`, `FindLanding`, `EvaluateLanding`; also used
+at spawn and after a fall out of the world, through `SettleOnGround`):
+
+1. The point is clamped to 1 m inside the landscape. The player's capsule is swept down the whole
+   column on the Pawn channel (what blocks the player: the terrain and the trunk and rock
+   colliders; not the Water-plugin lakes' collision, which a WorldStatic query hits at the water
+   surface). The sweep ignores the nature cells (actors with `UWildernessNatureCollision`): a trunk
+   collider is 4 m tall, and stopping on it put the player in the canopy. A sweep rather than a
+   line trace, so on a slope the capsule's lower hemisphere stops where it touches the ground
+   instead of starting inside it.
+2. The spot is good if the surface the capsule touches is walkable for the movement component
+   (`IsWalkable`, 50° here) and the capsule there overlaps nothing that blocks it (a trunk, a
+   rock). Then the player stands 5 cm above the contact (`LandingClearance`), walking.
+3. Inside a lake outline (`AWildernessLake`) the movement component's own rule decides: standing
+   there, is `SwimImmersion` (55%) of the capsule under water? If so the player swims, floating
+   where buoyancy holds them (eyes 20 cm above the water), but never lower than standing on the
+   bed: in water from about 1.0 to 1.5 m deep they rest on the bed, swimming. Shallower, they
+   stand on the bed, wading. A swimming spot does not need walkable ground.
+4. If the spot is not good, rings around it are searched, nearest first (every 1 m out to 20 m,
+   then every 2.5 m out to 100 m, `LandingSearchRadius`), and the gentlest good spot on the first
+   ring that has one is taken. If there is none within 100 m, the player is put down at the
+   chosen point anyway, at the swept height (so not inside the ground), falling if it is not
+   walkable. The log line says which: `landing at the chosen point`, `moved N m ... (there: slope
+   65 deg, not walkable)` or `blocked by Nature_11_09`, or `fallback: ...`. On the Grand Teton
+   the search checked up to 1445 spots in 3 ms.
+5. If the nature cells within 50 m of the landing (tree and rock colliders) have not streamed in
+   yet, the player stays there without gravity until they have, with the spawn's own wait and its
+   30 s timeout, then `SettleOnGround` looks for the landing again (now with the colliders) and
+   sets them down. In the test runs this took 0.5–0.6 s.
+6. If the sweep finds nothing (ground not loaded), the player waits without gravity 1 m above the
+   highest ground of that 160 m map cell (`DA_TetonMap`'s height grid, the highest heightmap
+   sample in each 64 × 64 quad block), never inside the terrain; the streaming wait asks about the
+   cells around that highest ground, not around the hold point above it; and `SettleOnGround` sets
+   them down once the sweep finds ground. On the Tetons map the terrain is always loaded (see
+   *Streaming and HLODs*), so this only happens with `-TeleportTraceMiss`.
+
+**The picture.** `Tools/make_map_image.py` makes it from the project's own public-domain data
+only (`teton_height.r16` and the lake outlines in `teton_terrain.json`): an elevation tint times
+a hillshade (sun from the north-west, relief exaggerated 1.5 times), lakes filled from their
+outlines, 2048 × 2048, row 0 north. `teton_map.json` beside it holds the picture's world corner
+and size, the labels and the height grid. `Tools/import_map.py` imports the picture as
+`T_TetonMap` (UI texture group, mipmaps) and writes `DA_TetonMap`
+(`UWildernessMapData`, `Source/Wilderness/WildernessMapData.h`), which the game loads by path.
+Both are in `/Game/Terrain`, which packaged builds always cook. To change the look, edit the
+constants at the top of `make_map_image.py` and run `Tools/import_map.sh`. The repo is public,
+so `import_map.py` imports the picture with the classic `TextureFactory`: an Interchange import
+(the editor's default) stores the absolute source path, `/Users/<name>/...`, in the asset's
+import data. The script replaces a `T_TetonMap` with Interchange import data, and fails if either
+saved `.uasset` contains the project's absolute path or a `users/` folder, if the editor did not
+actually import the picture (it can leave the old texture in place), or if the import data's MD5
+is not the PNG's. Check by hand with `strings Content/Terrain/T_TetonMap.uasset | grep -i users`
+(no output).
+
+**Code.** `SWildernessMap` (Slate, `Source/Wilderness/SWildernessMap.*`) draws the map and
+handles its keys, mouse and stick; `FWildernessMapInputGuard` (same files) keeps the closing key
+from reaching the game; `AWildernessCharacter` opens and closes it (`OpenMap`, `CloseMap`),
+pauses the game and teleports (`TeleportFromMap`, `TravelTo`, `FindLanding`). The character holds
+`DA_TetonMap` in a `UPROPERTY`; the widget keeps only a weak pointer to it. The character ticks
+while paused (`bTickEvenWhenPaused`), but only for the `-AutoPhoto` / `-MeasureFps` timing, the
+shutter and unregistering the input guard.
+
+**Tests.** Logs and photos of the runs below are in `Saved/WILD-19/` (git-ignored).
+
+- Map photo: `... /Game/Maps/Tetons -game -RenderOffscreen -ResX=1920 -ResY=1080 -MapOpen=12
+  -AutoPhoto -AutoPhotoDelay=16 "-ExecCmds=r.SetRes 1920x1080w"`. The photo is the map, and its
+  log line's game time is still the opening time 4 s later (paused). At the quit the log shows
+  `Wilderness map: closed (end play: EEndPlayReason::Quit)`.
+- Teleport: `... -MapTeleport=X,Y -AutoPhoto -AutoPhotoDelay=16` (off-screen as above). Points
+  used for WILD-19, with the result 3 s after landing (every capsule clear of the ground, trees
+  and rocks):
+
+  | Point | X, Y (cm) | Landing | Result |
+  |---|---|---|---|
+  | Flat, 1.3 km from the start | 200000, 450000 | at the point, slope 2° | standing, 0.00 m off |
+  | 36° slope, 2.4 km | -150000, 450000 | at the point, slope 36°; held 0.5 s for the cells | standing, 0.00 m off |
+  | Flat, 7.2 km east | 800000, 400000 | at the point; held 0.5 s for the cells | standing, 0.00 m off |
+  | Jenny Lake, 36 m deep | 0, 420000 | at the point | swimming at the surface, eyes 20 cm above it |
+  | 32° slope, 4.3 km, `-TeleportTraceMiss` | -300000, 700000 | held at the cell's highest ground + 1.9 m, set down after 0.3 s | standing, 0.00 m off |
+  | Jenny Lake shore shelf, 1.08 m deep | 61500, 493000 | at the point: swimming, resting on the bed, capsule bottom 5 cm above it (the old placement put it 34 cm into the bed) | swimming, drifted 1.02 m down the 7° bed, bottom 2 cm above it, eyes 26 cm above the water |
+  | Lodgepole pine trunk (from `placement.bin`) | 136846, 445088 | blocked by the trunk, moved 1.0 m | standing beside the tree, 1.00 m off |
+  | Grand Teton face, 65°, 770 m from the summit | -562750, 580750 | not walkable; moved 27.5 m to a 35° spot (1445 spots checked, 3 ms) | standing on 35°, 27.50 m off |
+  | Grand Teton face, 69°, 13 m from the summit | -579750, 655750 | not walkable; moved 12.0 m to a 50° spot (497 checked, 1 ms) | standing on 50°, 12.00 m off |
+  | Grand Teton, 45° | -577250, 655750 | at the point, slope 45° | standing on 45°, 0.00 m off |
+
+  `-MapTeleport=12x,450000` logs `-MapTeleport=12x,450000 is not two numbers X,Y (world cm); no
+  teleport`.
+- Input, simulated: `-MapTeleport=X,Y -MapInputTest=mouse` (M open; M held with repeats closes
+  the map and it stays closed; M open; all focus cleared, the map takes it back; Escape close; M
+  open; a double-click on the point teleports there and its second click is ignored, no photo) or
+  `=gamepad` (the same with View, View held, View, B; then the left stick to the point and A held
+  with repeats: no jump). `WildernessRunMapInputTest` (`Source/Wilderness/WildernessMapInputTest.*`)
+  sends the events into `FSlateApplication::Process*Event`, the same entry point as the
+  platform's real input, so they go through the input guard, the viewport, the Enhanced Input
+  mapping and the map widget. Both passed (10/10 and 11/11). Not tested: a real mouse, keyboard
+  and gamepad by hand, a real app switch (the test clears the focus instead), and the gamepad's
+  own analog dead zones and button mapping on macOS.
+- `-MapOpen=8 -MeasureFps=3 -AutoPhoto -AutoPhotoDelay=10` measures 3 s of the open map's
+  frames (before this fix the measurement's world timer never fired while paused).
+
+**Left for WILD-20.** The wait for streamed ground turned out to be the spawn's wait, so the
+teleport already holds the player until the cells within 50 m have streamed in (step 5) or
+until there is ground at all (step 6). What is left:
+
+- A visible loading state: during the wait the player sees the destination without its trees
+  and rocks for about a second and only the debug line `Loading terrain...` if the trace missed.
+  A fade or keeping the map up (with "Loading...") until `bAwaitingGround` clears would hide it.
+- The wait radius is the spawn's 50 m (`SpawnStreamingRadius`): trees between 50 m and the
+  1.5 km loading range still pop in after landing (their HLOD shows until then).
+- After the 30 s timeout the player is set down wherever `FindLanding` finds, as at spawn; not
+  tested for teleports.
+- Teleporting while still held (twice within a second) restarts the wait; not tested.
 
 ## Mac notes
 

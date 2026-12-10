@@ -17,6 +17,8 @@ public class Wilderness : ModuleRules
 			"InputCore",
 			"EnhancedInput",
 			"Landscape",
+			"Slate",
+			"SlateCore",
 		});
 	}
 }

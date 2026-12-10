@@ -32,6 +32,9 @@ public:
 	/** The lake whose shoreline contains the character, if any. */
 	const AWildernessLake* GetCurrentLake() const { return CurrentLake.Get(); }
 
+	/** The fraction of the capsule under water at which wading turns into swimming. */
+	float GetSwimImmersion() const { return SwimImmersion; }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;

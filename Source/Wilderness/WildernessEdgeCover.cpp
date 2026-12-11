@@ -4,6 +4,7 @@
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
@@ -105,6 +106,17 @@ bool UWildernessEdgeCover::ShouldCreateSubsystem(UObject* Outer) const
 void UWildernessEdgeCover::OnWorldBeginPlay(UWorld& InWorld)
 {
 	Super::OnWorldBeginPlay(InWorld);
+	// The data holds the Tetons map's edge: stay off on maps without its distant terrain.
+	bool bHasDistant = false;
+	for (TActorIterator<AActor> It(&InWorld); It && !bHasDistant; ++It)
+	{
+		bHasDistant = It->ActorHasTag(TEXT("WildernessDistant"));
+	}
+	if (!bHasDistant)
+	{
+		UE_LOG(LogWildernessEdgeCover, Display, TEXT("Wilderness edge cover: off (no distant terrain in this map)"));
+		return;
+	}
 	Data = LoadObject<UWildernessEdgeCoverData>(nullptr, DataPath, nullptr, LOAD_Quiet | LOAD_NoWarn);
 	if (!Data || Data->Strips.Num() != 4)
 	{
@@ -126,7 +138,7 @@ void UWildernessEdgeCover::OnWorldBeginPlay(UWorld& InWorld)
 			const FGrassVariety& Variety = Type->GrassVarieties[V];
 			if (Variety.GrassMesh && Variety.GetDensity() > 0.f)
 			{
-				Varieties.Add({Kind, Varieties.Num(), &Variety});
+				Varieties.Add({Kind, Varieties.Num(), V});
 				BaseReachCm = FMath::Max(BaseReachCm, float(Variety.GetEndCullDistance()));
 			}
 		}
@@ -220,11 +232,15 @@ void UWildernessEdgeCover::MakeTile(const FIntPoint& Key)
 	TArray<FTransform> Transforms;
 	for (const FVariety& V : Varieties)
 	{
-		const FGrassVariety& G = *V.Settings;
+		const ULandscapeGrassType* Type = GrassTypes.IsValidIndex(V.Kind) ? GrassTypes[V.Kind].Get() : nullptr;
+		if (!Type || !Type->GrassVarieties.IsValidIndex(V.TypeVariety) || !Type->GrassVarieties[V.TypeVariety].GrassMesh)
+		{
+			continue;
+		}
+		const FGrassVariety& G = Type->GrassVarieties[V.TypeVariety];
 		Transforms.Reset();
 		// grass.DensityScale, where the grass type allows it, as on the landscape.
-		const ULandscapeGrassType* Type = GrassTypes.IsValidIndex(V.Kind) ? GrassTypes[V.Kind].Get() : nullptr;
-		const float Scale = Type && Type->bEnableDensityScaling ? DensityScale : 1.f;
+		const float Scale = Type->bEnableDensityScaling ? DensityScale : 1.f;
 		PlaceVariety(*Data, G, V.Kind, V.Index, Tile, Scale, Transforms);
 		if (Transforms.IsEmpty())
 		{

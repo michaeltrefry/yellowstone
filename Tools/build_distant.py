@@ -193,7 +193,8 @@ float nearBand = saturate((NearBandEnd - dist) / max(NearBandEnd - NearBandStart
     src = f"""// Less specular under the trees (see GroundSpecular in PARAMS) and where plants cover the
 // ground (build_ground.VEG; from afar they are always past their draw distance).
 float vegFar = saturate(2.0 * (UV0.x * {v["grass_weight"]:.3f} + UV0.y * {v["sage_weight"]:.3f}));
-Spec = lerp(min(lerp(0.5, {v["specular"]:.3f}, vegFar), lerp(0.5, GroundSpecular, saturate(UV1.y))), 0.5, saturate(UV1.x));
+float farSpec = lerp(min(lerp(0.5, {v["specular"]:.3f}, vegFar), lerp(0.5, GroundSpecular, saturate(UV1.y))), 0.5, saturate(UV1.x));
+Spec = farSpec;
 """ + r"""if (length(CamPos - WorldPos) / 100.0 >= NearBandEnd)
 {
     NormalWS = normalize(N);
@@ -204,7 +205,8 @@ Spec = lerp(min(lerp(0.5, {v["specular"]:.3f}, vegFar), lerp(0.5, GroundSpecular
     src = src.replace(COMMON_ELEV, TRUE_ELEV)
     src = src.replace("if (w[i] < 0.002 || has[i] < 0.5)", "if (w[i] < 0.002 || has[i] < 0.5 || nearBand <= 0.0)")
     return src.replace("return float4(col, rough);\n", r"""float water = saturate(UV1.x);
-Spec = lerp(min(Spec, lerp(0.5, GroundSpecular, saturate(forest))), 0.5, water);
+// Fades to the far value by NearBandEnd, like the colour (no sheen ring at the band's end).
+Spec = lerp(farSpec, lerp(min(Spec, lerp(0.5, GroundSpecular, saturate(forest))), 0.5, water), nearBand);
 col = lerp(col, float3(WaterR, WaterG, WaterB), water);
 rough = lerp(rough, WaterRough, water);
 NormalWS = normalize(lerp(Ng, NormalWS, nearBand * (1.0 - water)));

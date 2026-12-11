@@ -874,7 +874,8 @@ FString AWildernessCharacter::ApplyLanding(const FLanding& Landing)
 void AWildernessCharacter::SettleOnGround()
 {
 	const FVector Loc = GetActorLocation();
-	const FVector2D XY = SettleTargetXY.Get(FVector2D(Loc));
+	// Clamped like a teleport target, so a sweep never runs down a map-edge wall's face (WILD-18).
+	const FVector2D XY = ClampToLandscape(SettleTargetXY.Get(FVector2D(Loc)));
 	FLanding Landing;
 	FString How;
 	// First the cells around where the player is expected to land (a teleport's landing or, after its trace

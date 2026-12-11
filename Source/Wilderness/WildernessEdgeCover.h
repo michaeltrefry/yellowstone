@@ -104,7 +104,9 @@ public:
 	{
 		int32 Kind = 0;
 		int32 Index = 0;
-		const FGrassVariety* Settings = nullptr;
+		/** Its index in GrassTypes[Kind]->GrassVarieties (looked up each time: editing the type in PIE
+		 *  reallocates that array). */
+		int32 TypeVariety = 0;
 	};
 
 private:

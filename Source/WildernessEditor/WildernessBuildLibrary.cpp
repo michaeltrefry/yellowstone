@@ -759,7 +759,7 @@ UStaticMesh* UWildernessBuildLibrary::BuildDistantTerrainMesh(const FString& Mes
 		return nullptr;
 	}
 	// WDM2: magic, vertex count, triangle count; per vertex position (3 floats, cm), normal (3 floats),
-	// 8 bytes (grass, dirt, rock, snow weights, forest share, lake share, 2 unused; 0-255); then
+	// 8 bytes (grass, dirt, rock, snow weights, forest share, lake share, grass cover, sage cover; 0-255); then
 	// triangles (3 uint32). See Tools/distant_mesh.py.
 	constexpr int64 HeaderSize = 12;
 	constexpr int64 VertexSize = 12 + 12 + 8;

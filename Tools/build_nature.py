@@ -314,9 +314,15 @@ class Meshes:
             imps = sum(m.path in self.impostors for m in full) if far else 0
             log(f"{name}: {len(full)} full-size, {len(small)} sapling, {len(far)} far meshes, "
                 f"{imps} impostors")
+        self.index()
+
+    def index(self):
+        """by_path: {mesh path: (kind, MeshInfo)} for the kinds in self.kinds (call again
+        after narrowing them: kinds share meshes, and a path must name a kind still built)."""
         self.by_path = {m.path: (k, m) for k, v in self.kinds.items() for group in v for m in group}
         for near, imp in self.impostors.items():
-            self.by_path[imp.path] = (self.by_path[near][0], imp)
+            if near in self.by_path:
+                self.by_path[imp.path] = (self.by_path[near][0], imp)
 
 
 def find_impostors(near_paths, check, paths, warn):
@@ -581,6 +587,7 @@ def main():
         # Quick tests: only these kinds (comma-separated).
         keep = os.environ["NATURE_KINDS"].split(",")
         meshes.kinds = {k: v for k, v in meshes.kinds.items() if k in keep}
+        meshes.index()
     region = None
     if os.environ.get("NATURE_REGION"):
         region = tuple(float(v) for v in os.environ["NATURE_REGION"].split(","))

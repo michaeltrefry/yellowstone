@@ -40,6 +40,7 @@ implements the same techniques itself.
 import json
 import math
 import os
+import re
 import sys
 
 import unreal
@@ -152,7 +153,38 @@ def log(msg):
 
 # --- textures --------------------------------------------------------------------------
 
+def import_data_class(path):
+    """The class of an asset's import data ("none" if it has none). A function, so no reference
+    to the loaded asset outlives the call."""
+    data = unreal.load_asset(path).get_editor_property("asset_import_data")
+    return data.get_class().get_name() if data else "none"
+
+
+def check_no_local_paths(path):
+    """Fail if the saved package holds an absolute path of this machine: /Game/Terrain is
+    committed and the repo is public."""
+    if not path.startswith(TERRAIN_DIR + "/"):
+        return  # Fab textures: git-ignored
+    with open(os.path.join(PROJECT, "Content", path[len("/Game/"):] + ".uasset"), "rb") as f:
+        data = f.read()
+    home = os.path.expanduser("~")
+    needles = [PROJECT.rstrip("/\\").encode("utf-8"), home.encode("utf-8"), home.encode("utf-16-le")]
+    if any(n and n in data for n in needles) or re.search(rb"(?i)users[/\\]", data) \
+            or re.search(rb"(?i)u\0s\0e\0r\0s\0[/\\]\0", data):
+        raise RuntimeError(f"{path} contains a local absolute path; it must not be committed")
+
+
 def import_texture(src, dest_dir, name, srgb, compression, mips=True, address=None, flip_green=False):
+    """Import a PNG with the classic TextureFactory, whose import data keeps only the source
+    path relative to the asset; an Interchange import (the editor default) stores node IDs
+    holding the absolute source path. A texture with Interchange import data is deleted
+    and imported afresh (the materials that use it are rebuilt after)."""
+    path = f"{dest_dir}/{name}"
+    if eal.does_asset_exist(path) and import_data_class(path) != "AssetImportData":
+        log(f"{path} has {import_data_class(path)} import data; deleting it to import afresh")
+        unreal.SystemLibrary.collect_garbage()
+        if not eal.delete_asset(path):
+            raise RuntimeError(f"could not delete {path}")
     task = unreal.AssetImportTask()
     task.set_editor_property("filename", src)
     task.set_editor_property("destination_path", dest_dir)
@@ -160,8 +192,12 @@ def import_texture(src, dest_dir, name, srgb, compression, mips=True, address=No
     task.set_editor_property("automated", True)
     task.set_editor_property("replace_existing", True)
     task.set_editor_property("save", False)
+    task.set_editor_property("factory", unreal.TextureFactory())
     assets.import_asset_tasks([task])
-    tex = unreal.load_asset(f"{dest_dir}/{name}")
+    imported = [str(p) for p in task.get_editor_property("imported_object_paths")]
+    if not any(p.split(".")[0] == path for p in imported):
+        raise RuntimeError(f"import of {src} did not happen (imported: {imported})")
+    tex = unreal.load_asset(path)
     if tex is None:
         raise RuntimeError(f"could not import {src}")
     tex.set_editor_property("srgb", srgb)
@@ -174,6 +210,7 @@ def import_texture(src, dest_dir, name, srgb, compression, mips=True, address=No
     if flip_green:
         tex.set_editor_property("flip_green_channel", True)
     eal.save_loaded_asset(tex)
+    check_no_local_paths(path)
     return tex
 
 
@@ -190,6 +227,7 @@ def import_ground_maps():
                                   unreal.TextureAddress.TA_CLAMP)
         out[key].set_editor_property("never_stream", True)
         eal.save_loaded_asset(out[key])
+        check_no_local_paths(f"{TERRAIN_DIR}/{name}")
     return out
 
 
@@ -225,7 +263,7 @@ def default_masks_texture():
     """A black linear texture of the project's own, the default of the ORM parameters (the
     engine has no linear black one)."""
     path = f"{TERRAIN_DIR}/T_TerrainDefault_Masks"
-    if eal.does_asset_exist(path):
+    if eal.does_asset_exist(path) and import_data_class(path) == "AssetImportData":
         return unreal.load_asset(path)
     src = os.path.join(SAVED_GROUND, "default_masks.png")
     if not os.path.isfile(src):

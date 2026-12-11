@@ -385,7 +385,8 @@ captures to `Saved/Impostors`. `NATURE_IMPOSTORS=0 Tools/build_nature.sh` (or
   (for the ground-cover feature, WILD-8), so the LFS data is written once. Stage by
   explicit path, never `git add -A`, and include every generated `Content/Terrain` asset
   the map references (`MI_TetonTerrain`, `M_TetonTerrain`, `T_GroundLayers`,
-  `T_GroundCover`, `T_TerrainDefault_Masks`, `Terrain/Grass/LGT_*`): without them a fresh
+  `T_GroundCover`, `T_TerrainDefault_Masks`, `Terrain/Grass/LGT_*`, and the distant
+  terrain's `M_`/`MI_`/`SM_DistantTerrain` and `DA_EdgeCover`): without them a fresh
   clone draws the landscape with the default checker and grows no grass. They hold only
   paths to Fab assets, no Fab data. Built HLOD packages stay out (`check_fab.py`).
 
@@ -980,7 +981,7 @@ over 1200 frames, interleaved, three rounds:
 **Iterating.** `Tools/build_distant.sh` rebuilds the mesh, material, actor, walls and fog
 settings in the saved map in about 1 min; `build_tetons.py` calls the same `build()`.
 `M_DistantTerrain`, `MI_DistantTerrain`, `SM_DistantTerrain` and `DA_EdgeCover` are build products like the other
-generated `Content/Terrain` assets: not committed yet. The trees past the edge stand on the
+generated `Content/Terrain` assets, committed with the map (WILD-8). The trees past the edge stand on the
 mesh: after `build_distant.sh` changes it, run `build_nature.sh` and `build_hlods.sh` too. `wild.DistantTerrain 0` (console,
 not in shipping builds) hides the distant terrain for A/B runs.
 
@@ -1359,6 +1360,13 @@ clone; all worktrees of a clone share it):
 
 ## Traps already hit (don't repeat)
 
+- **Imported textures can carry this Mac's home folder.** An Interchange import (the
+  editor's default) stores the absolute source path in the asset. `T_GroundLayers`,
+  `T_GroundCover` and `T_TerrainDefault_Masks` had it until WILD-8; `build_ground.py` now
+  imports with the classic `TextureFactory` (relative path only), re-imports a texture that
+  still has Interchange import data, and fails if a saved `/Game/Terrain` texture holds a
+  `/Users/` path. Check a map commit with
+  `git diff --cached --name-only -- '*.uasset' '*.umap' | xargs grep -l /Users/`.
 - **`-nullrhi` landscape builds save flat terrain.** Edit layers merge on the GPU.
   The importer writes heights explicitly into edit layer 0 and calls
   `ForceUpdateLayersContent`. `build_tetons.py` checks Grand Teton, Mount Moran

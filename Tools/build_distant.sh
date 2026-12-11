@@ -5,7 +5,8 @@
 #   DISTANT_MAP=/Game/Test/WaterPluginTest Tools/build_distant.sh
 # Runs Tools/distant_mesh.py (python3 with numpy and Pillow), then Tools/build_distant.py in
 # an unattended editor started on the small Wilderness map. Rendering stays on (the map
-# holds a landscape; see the -nullrhi trap in docs/HANDOFF.md). About 1 min.
+# holds a landscape; see the -nullrhi trap in docs/HANDOFF.md). About 1 min. The trees past
+# the edge stand on the mesh: after changing it, rebuild them too (Tools/build_nature.sh).
 set -e -o pipefail
 root=${0:A:h:h}
 engine=${UE_ROOT:-"/Users/Shared/Epic Games/UE_5.8"}

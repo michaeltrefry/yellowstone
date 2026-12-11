@@ -44,12 +44,20 @@ WEIGHTS_HLSL: rock on steep and alpine ground, snow above a noisy snowline, ...)
 10 m slopes and noise, so they cannot run on a 100 m mesh: smoothed slopes would turn the
 distant mountains to snow. Instead layer_weights evaluates them on the playable map's 10 m
 class cells, and the averages stand in for what the eye sees from afar. At the rim each
-vertex takes its own edge cell's values; further out they come from a table fitted on the
-playable map per ring (the mean values of the map's 100 m blocks by elevation and by
-slope measured at the ring's cell size), blended in over DELTA_FADE_M. The editor puts them in the mesh's UV
+vertex takes its own edge cell's values. Further out (WILD-24) they come from the real land
+cover (Tools/prepare_landcover.py: LANDFIRE classes, the playable map's nine): per class, a
+table fitted on the playable map's cells of that class (their mean values by elevation and
+by slope measured at the ring's cell size, fit_class_tables), mixed by each vertex's share
+of each class (class_shares); so a forest is forest, a sagebrush flat sage and soil, and
+snow lies where the land cover has snow or, as on the playable map, above its snowline.
+The rim's values blend in over COVER_FADE_M. The editor puts them in the mesh's UV
 channels (see UWildernessBuildLibrary::BuildDistantTerrainMesh). Normals come from the
 final heights (central differences); the rim takes the playable heightmap's normal, the
 curtain and apron point straight up.
+
+surface_height gives the mesh's own surface (the triangles' heights) at any point past the
+edge: nature_placement.py stands the trees and rocks past the edge on it, and the ground
+cover past the edge (write_edge_cover) is placed on it.
 
 Run:  Tools/.venv/bin/python -I Tools/distant_mesh.py
 """
@@ -105,11 +113,16 @@ EARTH_RADIUS_M = 6360000.0
 FIT_ELEV_M = (1900.0, 4200.0, 100.0)
 FIT_SLOPE_DEG = (0.0, 60.0, 5.0)
 FIT_MIN_CELLS = 30
+# Per-class tables (WILD-24): a bin needs this many 10 m cells of the class (3 ha).
+FIT_MIN_CLASS_CELLS = 300
+# The rim's own values blend into the land cover's over this distance from the edge (m).
+COVER_FADE_M = 200.0
 # The class map's cell (ground_cover.py / teton_vegetation.json).
 CLASS_CELL_M = 10.0
 # The rim's class values are smoothed along the edge over this (m).
 RIM_SMOOTH_M = 20.0
-CHANNELS = ("grass", "dirt", "rock", "snow", "forest")
+# The layer weights, the forest share, and how much grass and sagebrush grow (the cover map).
+CHANNELS = ("grass", "dirt", "rock", "snow", "forest", "grass_cover", "sage_cover")
 MAGIC = b"WDM2"
 
 
@@ -300,7 +313,7 @@ class Ground:
     layer weights (layer_weights at the cell's centre, with the normal of the 10 m heights)
     and the forest share; and per 100 m block whether it is land (no lake, little shore)."""
 
-    def __init__(self, playable: Playable, layers_tex, cover_tex):
+    def __init__(self, playable: Playable, layers_tex, cover_tex, grid=None):
         cells = int(round(playable.meta["size_m"] / CLASS_CELL_M))
         per = int(round(CLASS_CELL_M / playable.quad))
         idx = per * np.arange(cells) + per // 2
@@ -311,14 +324,41 @@ class Ground:
         x, y = np.meshgrid(coord, coord)
         cls = layers_tex[:cells, :cells].astype(np.float64) / 255.0
         forest = cover_tex[:cells, :cells, 3].astype(np.float64) / 255.0
+        plants = cover_tex[:cells, :cells][..., [0, 2]].astype(np.float64) / 255.0
         self.half = playable.half
         self.cells = cells
         self.z = z
-        self.values = np.concatenate([layer_weights(z, flatness, cls, x, y), forest[..., None]], axis=-1)
+        self.values = np.concatenate([layer_weights(z, flatness, cls, x, y), forest[..., None], plants], axis=-1)
         k = int(round(100.0 / CLASS_CELL_M))
         shore = _blocks(cls[..., 3], k)
         bx, by = _blocks(x, k), _blocks(y, k)
         self.land100 = (shore < 0.5) & np.isnan(playable.lake_level(bx.ravel(), by.ravel())).reshape(bx.shape)
+        if grid is not None:
+            # The class of each 10 m cell and whether a lake outline reaches into it.
+            self.class_id = np.asarray(grid.classes)[:cells, :cells]
+            self.lake = ground_cover.lake_cells(grid)[:cells, :cells]
+
+    def class_blocks(self, size_m, nclass):
+        """Per 100 m block: elevation, slope (deg) measured at size_m, and per class the number
+        of its 10 m cells outside the lake outlines (nb, nb, nclass) and the sum of their
+        values (nb, nb, nclass, channels)."""
+        z, slope, _, _ = self.blocks(size_m)
+        nb = z.shape[0]
+        k = int(round(100.0 / CLASS_CELL_M))
+        m = nb * k
+        ch = self.values.shape[-1]
+        ids = self.class_id[:m, :m]
+        land = ~self.lake[:m, :m]
+        vals = self.values[:m, :m]
+        counts = np.zeros((nb, nb, nclass))
+        sums = np.zeros((nb, nb, nclass, ch))
+        for c in range(nclass):
+            sel = (ids == c) & land
+            if not sel.any():
+                continue
+            counts[..., c] = sel.reshape(nb, k, nb, k).sum(axis=(1, 3))
+            sums[..., c, :] = (vals * sel[..., None]).reshape(nb, k, nb, k, ch).sum(axis=(1, 3))
+        return z, slope, sums, counts
 
     def blocks(self, size_m):
         """(elevation, slope deg, values, land) of the 100 m blocks, the slope measured at
@@ -349,17 +389,26 @@ def fit_table(elev, slope, values, land):
     elevation and slope. A bin with fewer than FIT_MIN_CELLS blocks takes the nearest bin
     that has enough, a 100 m elevation step counting as far as two 5 degree slope steps
     (elevation decides snow and the treeline)."""
+    table, count = fit_weighted(elev[land], slope[land], values[land], np.ones(int(land.sum())), FIT_MIN_CELLS)
+    if table is None:
+        raise RuntimeError("no elevation and slope bin has enough playable blocks to fit")
+    return table, count
+
+
+def fit_weighted(elev, slope, sums, counts, min_count):
+    """Like fit_table, from per-sample value sums and counts: (table, count per bin), or
+    (None, count) if no bin reaches min_count."""
     eb, sb = bin_index(elev, FIT_ELEV_M), bin_index(slope, FIT_SLOPE_DEG)
     ne = int(round((FIT_ELEV_M[1] - FIT_ELEV_M[0]) / FIT_ELEV_M[2]))
     ns = int(round((FIT_SLOPE_DEG[1] - FIT_SLOPE_DEG[0]) / FIT_SLOPE_DEG[2]))
-    ch = values.shape[-1]
+    ch = sums.shape[-1]
     total = np.zeros((ne, ns, ch))
     count = np.zeros((ne, ns))
-    np.add.at(total, (eb[land], sb[land]), values[land])
-    np.add.at(count, (eb[land], sb[land]), 1)
-    ok = count >= FIT_MIN_CELLS
+    np.add.at(total, (eb, sb), sums)
+    np.add.at(count, (eb, sb), counts)
+    ok = count >= min_count
     if not ok.any():
-        raise RuntimeError("no elevation and slope bin has enough playable blocks to fit")
+        return None, count
     table = np.zeros((ne, ns, ch))
     table[ok] = total[ok] / count[ok][:, None]
     fe, fs = np.nonzero(ok)
@@ -367,6 +416,47 @@ def fit_table(elev, slope, values, land):
         j = np.argmin(4.0 * (fe - e) ** 2 + (fs - s) ** 2)
         table[e, s] = table[fe[j], fs[j]]
     return table, count
+
+
+def fit_class_tables(ground: Ground, size_m, nclass):
+    """(nclass, elev bins, slope bins, channels): per class, the values of the playable map's
+    cells of that class by elevation and slope (fit_weighted, FIT_MIN_CLASS_CELLS). A class
+    with too few cells anywhere takes the table of all land (fit_table)."""
+    z, slope, sums, counts = ground.class_blocks(size_m, nclass)
+    overall = fit_table(*ground.blocks(size_m))[0]
+    out = np.empty((nclass,) + overall.shape)
+    for c in range(nclass):
+        table, _ = fit_weighted(z.ravel(), slope.ravel(), sums[..., c, :].reshape(-1, sums.shape[-1]),
+                                counts[..., c].ravel(), FIT_MIN_CLASS_CELLS)
+        out[c] = overall if table is None else table
+    return out
+
+
+def class_shares(ring, ring_cell, cell, n, nclass):
+    """(n, n, nclass): each class's share around each sample of a level of n samples cell
+    apart, from the land cover ring grid (sampled every ring_cell on the same centre),
+    tent-filtered over about two of the level's cells (so a 400 m vertex stands for the
+    ground around it, not the one 100 m sample under it)."""
+    w = int(round(cell / ring_cell))
+    big = ring.shape[0]
+    idx = (big - 1) // 2 + np.rint((np.arange(n) - (n - 1) / 2) * w).astype(np.int64)
+    off = np.arange(-w, w + 1)
+    kern = (w + 1 - np.abs(off)).astype(np.float64)
+    kern /= kern.sum()
+    rows = np.clip(idx[:, None] + off[None, :], 0, big - 1)
+    out = np.zeros((n, n, nclass))
+    for c in np.unique(ring):
+        ind = (ring == c).astype(np.float64)
+        a = np.einsum("rk,rkj->rj", np.broadcast_to(kern, rows.shape), ind[rows])        # (n, big)
+        out[..., int(c)] = np.einsum("ck,rck->rc", np.broadcast_to(kern, rows.shape), a[:, rows])
+    return out
+
+
+def mix_classes(tables, shares, elev, slope):
+    """Values at points: each class's table at the point's elevation and slope, weighted by
+    the point's class shares (..., nclass)."""
+    eb, sb = bin_index(elev, FIT_ELEV_M), bin_index(slope, FIT_SLOPE_DEG)
+    return np.einsum("...k,k...c->...c", shares, tables[:, eb, sb])
 
 
 # --- the mesh -------------------------------------------------------------------------
@@ -501,8 +591,10 @@ def build(gen: Path = GEN):
     by_cell = {cell: (n, h, w) for cell, n, h, w in levels}
     grid = ground_cover.Grid.load(gen)
     layers_tex, cover_tex = ground_cover.build(grid)
-    ground = Ground(playable, layers_tex, cover_tex)
-    tables = {cell: fit_table(*ground.blocks(cell))[0] for cell, _, _ in RINGS}
+    ground = Ground(playable, layers_tex, cover_tex, grid)
+    _, (ring_cell, _, ring_lc), _ = distant_grids.load_landcover(gen)
+    nclass = max(grid.class_ids.values()) + 1
+    tables = {cell: fit_class_tables(ground, cell, nclass) for cell, _, _ in RINGS}
     half = playable.half
     ref = playable.ref
     b = MeshBuilder()
@@ -566,9 +658,11 @@ def build(gen: Path = GEN):
         z = elev - ref - curvature_drop_m(x, y, half)
         gy, gx = np.gradient(z, cell)
         nrm = normalize(np.stack([-gx, -gy, np.ones_like(gx)], -1))
-        fitted = tables[cell][bin_index(elev, FIT_ELEV_M), bin_index(slope_deg(h, cell), FIT_SLOPE_DEG)]
+        shares = class_shares(ring_lc, ring_cell, cell, n, nclass)
+        fitted = mix_classes(tables[cell], shares, elev, slope_deg(h, cell))
         rimv = np.stack([loop_value_at(rim_cov_smooth[:, k], t) for k in range(len(CHANNELS))], -1)
-        cov = fitted * (1 - f[..., None]) + rimv * f[..., None]
+        fc = fade(d_edge, COVER_FADE_M)
+        cov = fitted * (1 - fc[..., None]) + rimv * fc[..., None]
 
         qr, qc = ring_quads(n, cell, inner, outer)
         used = np.zeros((n, n), bool)
@@ -588,13 +682,14 @@ def build(gen: Path = GEN):
         orr, occ = loop_lattice_index(n, cell, outer)
         _, prev_t = square_loop(outer, cell)
         prev_ids = lattice[orr, occ]
-        last = (elev[orr, occ], cell, outer)
+        last = (elev[orr, occ], cell, outer, shares[orr, occ])
         stats.append((cell, inner, outer, len(qr)))
 
     # Skirt: past the data, out to beyond the horizon, the land goes on as a smooth plain:
     # the outer ring's heights, smoothed along it, settling to their mean.
-    edge_elev, cell, outer = last
+    edge_elev, cell, outer, edge_shares = last
     smooth = smooth_loop(edge_elev, SKIRT_SMOOTH_M / cell)
+    smooth_shares = np.stack([smooth_loop(edge_shares[:, k], SKIRT_SMOOTH_M / cell) for k in range(nclass)], -1)
     mean = float(edge_elev.mean())
     for skirt_half, step in SKIRT:
         pts, t = square_loop(skirt_half, step)
@@ -603,7 +698,8 @@ def build(gen: Path = GEN):
         ox = np.sign(pts[:, 0]) * np.maximum(np.abs(pts[:, 0]) - half, 0)
         oy = np.sign(pts[:, 1]) * np.maximum(np.abs(pts[:, 1]) - half, 0)
         nrm = normalize(np.stack([ox / EARTH_RADIUS_M, oy / EARTH_RADIUS_M, np.ones(len(pts))], 1))
-        cov = tables[RINGS[-1][0]][bin_index(elev, FIT_ELEV_M), np.zeros(len(pts), np.int64)]
+        sh = np.stack([loop_value_at(smooth_shares[:, k], t) for k in range(nclass)], -1)
+        cov = mix_classes(tables[RINGS[-1][0]], sh, elev, np.zeros(len(pts)))
         ids = b.add(np.column_stack([pts * 100, z * 100]), nrm, cov, np.zeros(len(pts)))
         stitch(b, prev_ids, prev_t, ids, t)
         prev_ids, prev_t = ids, t
@@ -627,21 +723,223 @@ def sample_level(h, n, cell, x, y):
             + (h[i0 + 1, j0] * (1 - bb) + h[i0 + 1, j0 + 1] * bb) * a)
 
 
+# --- the mesh's surface past the edge (WILD-24) ------------------------------------------
+
+class Surface:
+    """The distant mesh's own surface past the playable edge: the height of the triangle
+    under a point, so what stands on the mesh (trees, rocks, ground cover past the edge) sits
+    exactly on it. Only triangles with every vertex on or outside the playable square (not
+    the curtain and apron under the landscape) and within reach_m of the square count."""
+
+    def __init__(self, pos_cm, tris, half_m, reach_m, bucket_m=25.0):
+        p = np.asarray(pos_cm, np.float64) / 100.0
+        tris = np.asarray(tris, np.int64)
+        out_v = np.abs(p[:, :2]).max(axis=1) >= half_m - 1e-3
+        t = tris[out_v[tris].all(axis=1)]
+        xy = p[t, :2]
+        lo, hi = xy.min(axis=1), xy.max(axis=1)
+        reach = half_m + reach_m
+        keep = (lo[:, 0] <= reach) & (hi[:, 0] >= -reach) & (lo[:, 1] <= reach) & (hi[:, 1] >= -reach)
+        self.tri = p[t[keep]]                                   # (T, 3, 3) metres
+        lo, hi = lo[keep], hi[keep]
+        self.half, self.reach, self.bucket = half_m, reach, bucket_m
+        self.nb = int(math.ceil(2 * reach / bucket_m)) + 1
+        b0 = np.clip(np.floor((lo + reach) / bucket_m).astype(np.int64), 0, self.nb - 1)
+        b1 = np.clip(np.floor((hi + reach) / bucket_m).astype(np.int64), 0, self.nb - 1)
+        nx, ny = b1[:, 0] - b0[:, 0] + 1, b1[:, 1] - b0[:, 1] + 1
+        count = nx * ny
+        tri_id = np.repeat(np.arange(len(count)), count)
+        k = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)
+        bx = b0[tri_id, 0] + k % nx[tri_id]
+        by = b0[tri_id, 1] + k // nx[tri_id]
+        bucket = by * self.nb + bx
+        order = np.argsort(bucket, kind="stable")
+        self.pairs = tri_id[order]
+        self.start = np.searchsorted(bucket[order], np.arange(self.nb * self.nb + 1))
+
+    def z_m(self, x_m, y_m):
+        """Height (m, the mesh's Z) of the surface at points, nan where no triangle lies (inside
+        the playable square or past the reach)."""
+        x = np.asarray(x_m, np.float64).ravel()
+        y = np.asarray(y_m, np.float64).ravel()
+        out = np.full(x.shape, np.nan)
+        bx = np.floor((x + self.reach) / self.bucket).astype(np.int64)
+        by = np.floor((y + self.reach) / self.bucket).astype(np.int64)
+        ok = (bx >= 0) & (by >= 0) & (bx < self.nb) & (by < self.nb)
+        idx = np.nonzero(ok)[0]
+        b = by[idx] * self.nb + bx[idx]
+        first, n = self.start[b], self.start[b + 1] - self.start[b]
+        for k in range(int(n.max(initial=0))):
+            live = (n > k) & np.isnan(out[idx])
+            if not live.any():
+                break
+            q = idx[live]
+            t = self.tri[self.pairs[first[live] + k]]
+            a, bb, c = t[:, 0], t[:, 1], t[:, 2]
+            v0, v1 = bb[:, :2] - a[:, :2], c[:, :2] - a[:, :2]
+            v2 = np.stack([x[q] - a[:, 0], y[q] - a[:, 1]], 1)
+            den = v0[:, 0] * v1[:, 1] - v0[:, 1] * v1[:, 0]
+            u = (v2[:, 0] * v1[:, 1] - v2[:, 1] * v1[:, 0]) / den
+            v = (v0[:, 0] * v2[:, 1] - v0[:, 1] * v2[:, 0]) / den
+            w = 1.0 - u - v
+            eps = 1e-7
+            hit = (u >= -eps) & (v >= -eps) & (w >= -eps)
+            out[q[hit]] = (a[hit, 2] * w[hit] + bb[hit, 2] * u[hit] + c[hit, 2] * v[hit])
+        return out.reshape(np.shape(x_m))
+
+
+def load_surface(reach_m, path: Path = OUT_BIN, gen: Path = GEN):
+    """Surface of the mesh in path (what the editor built), or of a fresh build() if the file
+    is missing."""
+    meta = json.loads((gen / "teton_terrain.json").read_text(encoding="utf-8"))
+    half = meta["size_m"] / 2
+    if path.exists():
+        vert, tris = read(path)
+        return Surface(vert["p"].astype(np.float64), tris.astype(np.int64), half, reach_m)
+    mesh = build(gen)
+    return Surface(mesh["pos"], mesh["tris"], half, reach_m)
+
+
+# The ground cover past the edge (WILD-24): grass, wildflowers and sagebrush grow there at run
+# time (UWildernessEdgeCover) from strips of samples EDGE_COVER_STEP_M apart, out to
+# EDGE_COVER_M past the edge (the sagebrush's end cull distance, build_ground.GRASS_KINDS: the
+# player never stands past the edge, so nothing further can show). Each sample has the mesh's
+# height and the terrain material's grass output there (build_ground.COVER_HLSL: the class
+# cover, thinned on rock, snow and steep ground, patchy at 15 m) for the three kinds.
+EDGE_COVER_M = 100.0
+EDGE_COVER_STEP_M = 2.5
+EDGE_COVER_BIN = OUT_DIR / "edge_cover.bin"
+EC_MAGIC = b"WEC1"
+
+
+def edge_cover_strips(half, width=EDGE_COVER_M, step=EDGE_COVER_STEP_M):
+    """The four strips past the edge: (name, x0 m, y0 m, nx, ny), samples at x0 + i * step,
+    y0 + j * step. North and south run the full width with the corners; west and east fill
+    in between. Each includes the edge line itself."""
+    across = int(round(width / step)) + 1
+    full = int(round((2 * half + 2 * width) / step)) + 1
+    side = int(round(2 * half / step)) + 1
+    return [("north", -half - width, -half - width, full, across),
+            ("south", -half - width, half, full, across),
+            ("west", -half - width, -half, across, side),
+            ("east", half, -half, across, side)]
+
+
+def _bilinear_cells(values, origin, cell, x, y):
+    """Bilinear sample of (n, n, ch) cell values (cell centres at origin + (k + 0.5) * cell),
+    clamped at the edges, at points (m)."""
+    n = values.shape[0]
+    u = (np.asarray(x) - origin) / cell - 0.5
+    v = (np.asarray(y) - origin) / cell - 0.5
+    u0, v0 = np.floor(u).astype(np.int64), np.floor(v).astype(np.int64)
+    fu, fv = (u - u0)[..., None], (v - v0)[..., None]
+    c = lambda a: np.clip(a, 0, n - 1)  # noqa: E731
+    return ((values[c(v0), c(u0)] * (1 - fu) + values[c(v0), c(u0 + 1)] * fu) * (1 - fv)
+            + (values[c(v0 + 1), c(u0)] * (1 - fu) + values[c(v0 + 1), c(u0 + 1)] * fu) * fv)
+
+
+def edge_cover(surface: Surface, gen: Path = GEN):
+    """[(name, x0, y0, nx, ny, heights cm (ny, nx) float32, cover (ny, nx, 3) uint8)] for
+    the strips of edge_cover_strips."""
+    meta = json.loads((gen / "teton_terrain.json").read_text(encoding="utf-8"))
+    veg = json.loads((gen / "teton_vegetation.json").read_text(encoding="utf-8"))
+    half, ref = meta["size_m"] / 2, meta["ref_elev_m"]
+    ids = {c["name"]: c["id"] for c in veg["classes"]}
+    _, _, (cell, origin, band) = distant_grids.load_landcover(gen)
+    lut_cover = np.zeros((max(ids.values()) + 1, 3))
+    lut_layers = np.zeros((max(ids.values()) + 1, 4))
+    for name, v in ground_cover.COVER.items():
+        lut_cover[ids[name]] = v
+    for name, v in ground_cover.LAYERS.items():
+        lut_layers[ids[name]] = v
+    cover10 = ground_cover.blur(lut_cover[band], ground_cover.EDGE_BLUR_CELLS)
+    cover10[band == ids["water"]] = 0.0
+    layers10 = ground_cover.blur(lut_layers[band], ground_cover.EDGE_BLUR_CELLS)
+    _, levels = distant_grids.load_levels(gen)
+    wcell, wn, _, water = levels[0]
+    out = []
+    for name, x0, y0, nx, ny in edge_cover_strips(half):
+        xs = x0 + np.arange(nx) * EDGE_COVER_STEP_M
+        ys = y0 + np.arange(ny) * EDGE_COVER_STEP_M
+        x, y = np.meshgrid(xs, ys)
+        z = surface.z_m(x, y)
+        if np.isnan(z).any():
+            raise RuntimeError(f"{int(np.isnan(z).sum())} edge cover samples of the {name} strip are off the mesh")
+        gy, gx = np.gradient(z, EDGE_COVER_STEP_M)
+        flatness = 1.0 / np.sqrt(1.0 + gx * gx + gy * gy)
+        elev = z + ref + curvature_drop_m(x, y, half)
+        cov = _bilinear_cells(cover10, origin, cell, x, y)
+        cls = _bilinear_cells(layers10, origin, cell, x, y)
+        lake = sample_level(water, wn, wcell, x, y) > 0.01
+        sat = lambda v: np.clip(v, 0.0, 1.0)  # noqa: E731
+        macro = fbm(x / 450.0, y / 450.0, 4)
+        mid = fbm(x / 40.0, y / 40.0, 4)
+        steep = sat((1.0 - flatness - 0.30 + (mid - 0.5) * 0.15) / 0.12)
+        alpine = sat((elev - (2950.0 + (macro - 0.5) * 300.0)) / 220.0)
+        snow = np.maximum(sat((elev - (3050.0 + (macro - 0.5) * 450.0)) / 140.0), cls[..., 1])
+        rock = sat(np.maximum(np.maximum(steep, alpine * 0.75), cls[..., 0] * (0.45 + 0.55 * mid)))
+        bare = sat(1.0 - 4.0 * snow) * (1.0 - rock) * ~lake
+        patch = sat(0.35 + fbm(x / 15.0, y / 15.0, 3))
+        c = np.stack([cov[..., 0] * bare * patch, cov[..., 1] * bare * patch * patch,
+                      cov[..., 2] * bare * (1.0 - steep)], -1)
+        out.append((name, x0, y0, nx, ny, (z * 100.0).astype(np.float32),
+                    np.clip(np.rint(c * 255.0), 0, 255).astype(np.uint8)))
+    return out
+
+
+def write_edge_cover(strips, half, path: Path = EDGE_COVER_BIN):
+    """WEC1 file, little-endian: magic, map half-width (cm, float32), band width (cm), sample
+    step (cm), strip count (uint32); per strip: origin x, y (cm, float32), nx, ny (uint32),
+    then heights (ny * nx float32, cm, row by row) and cover (ny * nx * 3 bytes: grass,
+    wildflowers, sagebrush, 0..255). UWildernessBuildLibrary::BuildEdgeCoverData reads it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(EC_MAGIC + struct.pack("<fffI", half * 100.0, EDGE_COVER_M * 100.0, EDGE_COVER_STEP_M * 100.0,
+                                        len(strips)))
+        for _, x0, y0, nx, ny, z, cov in strips:
+            fh.write(struct.pack("<ffII", x0 * 100.0, y0 * 100.0, nx, ny))
+            fh.write(np.ascontiguousarray(z, "<f4").tobytes())
+            fh.write(np.ascontiguousarray(cov, np.uint8).tobytes())
+    return path.stat().st_size
+
+
+def read_edge_cover(path: Path = EDGE_COVER_BIN):
+    data = path.read_bytes()
+    if data[:4] != EC_MAGIC:
+        raise RuntimeError(f"{path} is not an edge cover file")
+    half, width, step, count = struct.unpack_from("<fffI", data, 4)
+    off = 20
+    strips = []
+    for _ in range(count):
+        x0, y0, nx, ny = struct.unpack_from("<ffII", data, off)
+        off += 16
+        z = np.frombuffer(data, "<f4", nx * ny, off).reshape(ny, nx)
+        off += nx * ny * 4
+        cov = np.frombuffer(data, np.uint8, nx * ny * 3, off).reshape(ny, nx, 3)
+        off += nx * ny * 3
+        strips.append((x0, y0, nx, ny, z, cov))
+    if off != len(data):
+        raise RuntimeError(f"{path}: {len(data) - off} bytes left over")
+    return (half, width, step), strips
+
+
 VERTEX = np.dtype([("p", "<f4", 3), ("n", "<f4", 3), ("g", "u1", 8)])
 
 
 def write(mesh, path: Path = OUT_BIN):
     """WDM2 file, little-endian: magic, vertex count, triangle count; then per vertex
-    position (3 x float32, cm), normal (3 x float32), 8 bytes: CHANNELS (grass, dirt, rock,
-    snow weights, forest share), lake share, 2 unused (0..255); then triangles (3 x uint32,
-    Unreal's winding). UWildernessBuildLibrary::BuildDistantTerrainMesh reads it."""
+    position (3 x float32, cm), normal (3 x float32), 8 bytes (0..255): the first five
+    CHANNELS (grass, dirt, rock, snow weights, forest share), lake share, grass cover, sage
+    cover; then triangles (3 x uint32, Unreal's winding).
+    UWildernessBuildLibrary::BuildDistantTerrainMesh reads it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     nv, nt = len(mesh["pos"]), len(mesh["tris"])
     vert = np.zeros(nv, dtype=VERTEX)
     vert["p"] = mesh["pos"]
     vert["n"] = mesh["nrm"]
-    vert["g"][:, :len(CHANNELS)] = np.rint(mesh["col"] * 255)
-    vert["g"][:, len(CHANNELS)] = np.rint(mesh["water"] * 255)
+    vert["g"][:, :5] = np.rint(mesh["col"][:, :5] * 255)
+    vert["g"][:, 5] = np.rint(mesh["water"] * 255)
+    vert["g"][:, 6:8] = np.rint(mesh["col"][:, 5:7] * 255)
     with open(path, "wb") as fh:
         fh.write(MAGIC + struct.pack("<II", nv, nt))
         fh.write(vert.tobytes())
@@ -662,6 +960,10 @@ def read(path: Path = OUT_BIN):
 def main():
     mesh = build()
     nv, nt = write(mesh)
+    half = mesh["rim"][0][:, 0].max()
+    surface = Surface(mesh["pos"], mesh["tris"], half, EDGE_COVER_M + 10.0)
+    size = write_edge_cover(edge_cover(surface), half)
+    print(f"Wilderness distant: wrote {EDGE_COVER_BIN} ({size / 1e6:.1f} MB of ground cover past the edge)")
     for cell, inner, outer, quads in mesh["stats"]:
         print(f"ring {cell:.0f} m cells, {inner / 1000:.1f}-{outer / 1000:.1f} km: {quads} quads")
     print(f"rim: mean |playable - 100 m data| {mesh['delta'][0]:.1f} m, largest smoothed correction {mesh['delta'][1]:.1f} m")

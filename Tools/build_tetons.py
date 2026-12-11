@@ -48,7 +48,9 @@ def build_sky():
     light.set_editor_property("intensity", 10.0)
     light.set_editor_property("cast_cloud_shadows", True)
 
-    spawn(unreal.SkyAtmosphere, label="SkyAtmosphere")
+    atmosphere = spawn(unreal.SkyAtmosphere, label="SkyAtmosphere")
+    atmosphere.get_component_by_class(unreal.SkyAtmosphereComponent).set_editor_property(
+        "aerial_pespective_view_distance_scale", build_distant.AERIAL_PERSPECTIVE_SCALE)
     clouds = spawn(unreal.VolumetricCloud, label="Clouds")
     # Fewer self-shadow samples per cloud ray: about 2 ms less GPU time a frame with no
     # visible change (WILD-5, docs/HANDOFF.md "Frame rate").
@@ -62,8 +64,9 @@ def build_sky():
 
     fog = spawn(unreal.ExponentialHeightFog, (0, 0, 0), label="HeightFog")
     fog_comp = fog.get_component_by_class(unreal.ExponentialHeightFogComponent)
-    fog_comp.set_editor_property("fog_density", 0.0015)
-    fog_comp.set_editor_property("fog_height_falloff", 0.05)
+    # Density and height falloff: build_distant.set_fog sets them (FOG_DENSITY, FOG_HEIGHT_FALLOFF).
+    fog_comp.set_editor_property("fog_density", build_distant.FOG_DENSITY)
+    fog_comp.set_editor_property("fog_height_falloff", build_distant.FOG_HEIGHT_FALLOFF)
     fog_comp.set_editor_property("enable_volumetric_fog", True)
 
     post = spawn(unreal.PostProcessVolume, label="PostProcess")

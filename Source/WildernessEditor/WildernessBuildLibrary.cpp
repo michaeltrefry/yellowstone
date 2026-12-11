@@ -27,6 +27,7 @@
 #include "WaterBodyComponent.h"
 #include "WaterBodyLakeActor.h"
 #include "WaterSplineComponent.h"
+#include "WildernessEdgeCover.h"
 #include "WildernessLake.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/HLOD/HLODLayer.h"
@@ -814,9 +815,10 @@ UStaticMesh* UWildernessBuildLibrary::BuildDistantTerrainMesh(const FString& Mes
 		Tangents[Instance] = (FVector3f::UnitX() - Normal * Normal.X).GetSafeNormal(UE_SMALL_NUMBER, FVector3f::UnitY());
 		BinormalSigns[Instance] = 1.f;
 		// What the ground is made of goes in UV channels, not vertex colours: those are stored as sRGB
-		// bytes, which the material would read back unconverted. UV 0: 1 unit per km of world, for any
-		// texture; UV 1: lake share, forest share; UV 2: grass, dirt; UV 3: rock, snow.
-		UVs.Set(Instance, 0, FVector2f(P[0] / 100000.f, P[1] / 100000.f));
+		// bytes, which the material would read back unconverted. Nanite keeps only 4 UV channels.
+		// UV 0: grass and sagebrush cover (WILD-24); UV 1: lake share, forest share; UV 2: grass, dirt;
+		// UV 3: rock, snow.
+		UVs.Set(Instance, 0, FVector2f(G[6] / 255.f, G[7] / 255.f));
 		UVs.Set(Instance, 1, FVector2f(G[5] / 255.f, G[4] / 255.f));
 		UVs.Set(Instance, 2, FVector2f(G[0] / 255.f, G[1] / 255.f));
 		UVs.Set(Instance, 3, FVector2f(G[2] / 255.f, G[3] / 255.f));
@@ -882,6 +884,87 @@ UStaticMesh* UWildernessBuildLibrary::BuildDistantTerrainMesh(const FString& Mes
 	UE_LOG(LogWildernessBuild, Display, TEXT("Distant terrain %s: %u vertices, %u triangles, bounds %s (%s)"),
 		*PackageName, NumVerts, NumTris, *Bounds.ToString(), bNew ? TEXT("new") : TEXT("rebuilt"));
 	return StaticMesh;
+}
+
+UWildernessEdgeCoverData* UWildernessBuildLibrary::BuildEdgeCoverData(const FString& File, const FString& PackageName)
+{
+	TArray64<uint8> Bytes;
+	if (!FFileHelper::LoadFileToArray(Bytes, *File))
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("Could not read %s"), *File);
+		return nullptr;
+	}
+	// WEC1: magic, half width, band width, step (cm, float32), strip count (uint32); per strip origin x, y
+	// (cm, float32), nx, ny (uint32), heights (ny * nx float32, cm), cover (ny * nx * 3 bytes).
+	int64 Off = 0;
+	auto Read = [&Bytes, &Off](void* Out, int64 Size)
+	{
+		if (Off + Size > Bytes.Num())
+		{
+			return false;
+		}
+		FMemory::Memcpy(Out, Bytes.GetData() + Off, Size);
+		Off += Size;
+		return true;
+	};
+	char Magic[4];
+	float Half = 0.f, Width = 0.f, Step = 0.f;
+	uint32 Count = 0;
+	if (!Read(Magic, 4) || FMemory::Memcmp(Magic, "WEC1", 4) != 0 || !Read(&Half, 4) || !Read(&Width, 4)
+		|| !Read(&Step, 4) || !Read(&Count, 4) || Count != 4)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s is not an edge cover file (WEC1, 4 strips)"), *File);
+		return nullptr;
+	}
+	TArray<FWildernessEdgeCoverStrip> Strips;
+	for (uint32 S = 0; S < Count; ++S)
+	{
+		FWildernessEdgeCoverStrip& Strip = Strips.AddDefaulted_GetRef();
+		uint32 NX = 0, NY = 0;
+		if (!Read(&Strip.Origin.X, 4) || !Read(&Strip.Origin.Y, 4) || !Read(&NX, 4) || !Read(&NY, 4)
+			|| NX < 2 || NY < 2 || int64(NX) * NY > (int64(1) << 26))
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("%s: bad strip %u"), *File, S);
+			return nullptr;
+		}
+		Strip.NX = int32(NX);
+		Strip.NY = int32(NY);
+		Strip.Heights.SetNumUninitialized(int32(NX * NY));
+		Strip.Cover.SetNumUninitialized(int32(NX * NY * 3));
+		if (!Read(Strip.Heights.GetData(), int64(NX) * NY * 4) || !Read(Strip.Cover.GetData(), int64(NX) * NY * 3))
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("%s: strip %u is cut short"), *File, S);
+			return nullptr;
+		}
+	}
+	if (Off != Bytes.Num())
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s: %lld bytes left over"), *File, Bytes.Num() - Off);
+		return nullptr;
+	}
+
+	const FString AssetName = FPackageName::GetLongPackageAssetName(PackageName);
+	UPackage* Package = CreatePackage(*PackageName);
+	Package->FullyLoad();
+	UWildernessEdgeCoverData* Asset = FindObject<UWildernessEdgeCoverData>(Package, *AssetName);
+	const bool bNew = Asset == nullptr;
+	if (bNew)
+	{
+		Asset = NewObject<UWildernessEdgeCoverData>(Package, *AssetName, RF_Public | RF_Standalone | RF_Transactional);
+	}
+	Asset->Modify();
+	Asset->HalfWidth = Half;
+	Asset->Width = Width;
+	Asset->Step = Step;
+	Asset->Strips = MoveTemp(Strips);
+	Asset->MarkPackageDirty();
+	if (bNew)
+	{
+		FAssetRegistryModule::AssetCreated(Asset);
+	}
+	UE_LOG(LogWildernessBuild, Display, TEXT("Edge cover %s: half width %.0f m, band %.0f m, step %.1f m (%s)"),
+		*PackageName, Half / 100.f, Width / 100.f, Step / 100.f, bNew ? TEXT("new") : TEXT("rebuilt"));
+	return Asset;
 }
 
 AActor* UWildernessBuildLibrary::SpawnBlockingBox(const FString& Label, FVector Min, FVector Max)

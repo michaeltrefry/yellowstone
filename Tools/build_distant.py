@@ -10,7 +10,9 @@ What it makes:
   the layer weights the mesh carries in UV channels 1-3 (averages of the terrain material's
   own rules, see distant_mesh.py and UWildernessBuildLibrary::BuildDistantTerrainMesh). It
   adds what the playable map's trees and lakes look like from afar: a dark canopy over the
-  forest share, in patches, and still dark water where the lake share says so. Within
+  forest share, in patches (past the band of real trees beyond the edge only, WILD-24: it
+  fades in where they thin out, TreeBandM and TreeFadeM), and still dark water where the
+  lake share says so. Within
   NEAR_BAND_M of the camera a second node draws the terrain material's own textured ground
   (build_ground.GROUND_HLSL, with the mesh's weights instead of the class map) and fades it
   into the plain colours, so the ground past the wall continues the ground before it.
@@ -19,9 +21,13 @@ What it makes:
   it stays out of git). Without them the band is plain colour.
 - /Game/Terrain/SM_DistantTerrain: the mesh (Nanite, no collision; built in C++ by
   UWildernessBuildLibrary::BuildDistantTerrainMesh), rebuilt in place if it exists.
+- /Game/Terrain/DA_EdgeCover: the ground past the edge that UWildernessEdgeCover grows
+  grass, wildflowers and sagebrush on at run time (WILD-24; from Saved/Distant/edge_cover.bin,
+  also written by distant_mesh.py; built in C++ by UWildernessBuildLibrary::BuildEdgeCoverData).
 - DistantTerrain: a static mesh actor showing it (folder Distant, tag WildernessDistant),
   always loaded, out of ray tracing, the distance fields and Lumen's scene.
-- The height fog: applied out to FOG_CUTOFF_M only, at most FOG_MAX_OPACITY (see there).
+- The height fog: its density and height falloff (FOG_DENSITY, FOG_HEIGHT_FALLOFF), applied out
+  to FOG_CUTOFF_M only, at most FOG_MAX_OPACITY (see there).
 - MapEdge_North / _East / _South / _West: blocking volumes (tag WildernessMapEdge), WALL_M
   thick, whose inner faces are the playable map's edges, from below the lowest ground to
   far above the highest. The player cannot step off the landscape onto the distant mesh.
@@ -43,6 +49,8 @@ MATERIAL_NAME = "M_DistantTerrain"
 INSTANCE_NAME = "MI_DistantTerrain"
 MESH_PATH = "/Game/Terrain/SM_DistantTerrain"
 MESH_FILE = os.path.join(PROJECT, "Saved", "Distant", "distant_mesh.bin")
+EDGE_COVER_PATH = "/Game/Terrain/DA_EdgeCover"
+EDGE_COVER_FILE = os.path.join(PROJECT, "Saved", "Distant", "edge_cover.bin")
 TAG = "WildernessDistant"
 EDGE_TAG = "WildernessMapEdge"
 FOLDER = "Distant"
@@ -60,6 +68,14 @@ CAST_SHADOWS = True
 # aerial perspective show through the fog, which is darker than the sky at the horizon.
 FOG_CUTOFF_M = 450000.0
 FOG_MAX_OPACITY = 0.8
+# The fog's density and height falloff (WILD-24; were 0.0015 and 0.05, which washed the
+# land 5-40 km away from the peaks out to a pale grey, so its forests did not show).
+FOG_DENSITY = 0.0003
+FOG_HEIGHT_FALLOFF = 0.05
+# The sky atmosphere's aerial perspective (WILD-24; was the default 1.0): most of the haze
+# over the land seen from the peaks. At 1.0 it turned the ground 5-20 km away an even
+# blue-grey; at this scale the forests show through it as dark patches.
+AERIAL_PERSPECTIVE_SCALE = 0.25
 # The textured ground (see the module docstring): full out to the first view distance (m),
 # faded into the plain colours by the second, and not sampled past it.
 NEAR_BAND_M = (1000.0, 3000.0)
@@ -77,6 +93,16 @@ PARAMS = {
     # Lakes: dark, smooth water.
     "WaterColourR": 0.012, "WaterColourG": 0.022, "WaterColourB": 0.030,
     "WaterRoughness": 0.06,
+    # The trees past the edge (WILD-24): real trees stand out to TreeBandM past it and thin
+    # out over its last TreeFadeM, where the canopy colour fades in (nature_placement.BAND_M
+    # and TREE_FADE_M; Tools/test_nature_placement.py checks they agree).
+    "TreeBandM": 2540.0, "TreeFadeM": 800.0,
+    # The specular of the ground under the trees (the forest share; 0.5 elsewhere). The mesh is
+    # out of the distance fields and Lumen's scene (place_terrain), so Lumen's rays from it
+    # miss the ground around it and its reflections show the sky: under trees, where the
+    # rays rarely reach the screen-space ground, the dark duff turned pale grey-lavender.
+    # Less specular keeps it the colour of the duff inside the map.
+    "GroundSpecular": 0.1,
     # Noise finer than a pixel shimmers: the 40 m noise fades out over this view distance (m).
     "MidFadeStartM": 6000.0, "MidFadeEndM": 15000.0,
 }
@@ -117,10 +143,17 @@ float3 dirtC = lerp(soilCol, duffCol, forest);
 float3 col = grassC * w.x + dirtC * w.y + rockCol * w.z + snowCol * w.w;
 float rough = 0.95 * (w.x + w.y) + 0.85 * w.z + 0.55 * w.w;
 col *= lerp(0.80, 1.15, macro) * lerp(0.90, 1.08, mid);
-// The trees: a canopy over the forest share, in stands a few hundred metres across.
+""" + build_ground.veg_hlsl("float3(UV0.x, 0.0, UV0.y)", fade=False) + r"""
+// The trees: a canopy over the forest share, in stands a few hundred metres across. The
+// share is an average over the vertex's ground (WILD-24: from the land cover; 0.7-0.95 where
+// the land cover is forest, about 0.45 on aspen and under 0.25 on sagebrush and meadow), so a
+// forest is dark all over, aspen half and open ground has a scatter of stands. Forest on
+// steep, rocky slopes stays dark too: only snow hides it.
 float stands = f.fbm(P.xy / 350.0, 3);
-float canopy = saturate((forest - 0.5 - (stands - 0.5) * 0.8) * 3.0 + 0.5) * (1.0 - w.z) * (1.0 - w.w);
-canopy *= saturate(forest * 4.0);
+float canopy = saturate((forest - 0.25) * 2.5 + (stands - 0.5) * 0.8) * (1.0 - 0.5 * w.z) * (1.0 - w.w);
+// Not where real trees stand past the edge: the canopy fades in as they thin out.
+float pastEdge = max(abs(P.x), abs(P.y)) - EdgeHalf;
+canopy *= saturate((pastEdge - (TreeBand - TreeFade)) / max(TreeFade, 1.0));
 float3 canopyCol = float3(CanopyR, CanopyG, CanopyB) * lerp(0.75, 1.2, macro);
 col = lerp(col, canopyCol, canopy * CanopyAmount);
 rough = lerp(rough, 0.9, canopy);
@@ -146,6 +179,7 @@ def near_hlsl():
 // The weights and forest share distant_mesh.py averaged from the class map's rules.
 float4 cls = 0.0;
 float forest = UV1.y;
+float3 plants = float3(UV0.x, 0.0, UV0.y);
 float patchy = f.fbm(P.xy / 8.0, 3);
 float snowH = saturate((elev - snowLine) / 140.0);
 float snowFlat = saturate((flatness - 0.50 + (mid - 0.5) * 0.2) / 0.15);
@@ -155,7 +189,12 @@ float nearBand = saturate((NearBandEnd - dist) / max(NearBandEnd - NearBandStart
 """
     src = src[:a] + weights + src[b:]
     # Past the band nothing here is needed: return the plain colours before any noise.
-    src = r"""if (length(CamPos - WorldPos) / 100.0 >= NearBandEnd)
+    v = build_ground.VEG
+    src = f"""// Less specular under the trees (see GroundSpecular in PARAMS) and where plants cover the
+// ground (build_ground.VEG; from afar they are always past their draw distance).
+float vegFar = saturate(2.0 * (UV0.x * {v["grass_weight"]:.3f} + UV0.y * {v["sage_weight"]:.3f}));
+Spec = lerp(min(lerp(0.5, {v["specular"]:.3f}, vegFar), lerp(0.5, GroundSpecular, saturate(UV1.y))), 0.5, saturate(UV1.x));
+""" + r"""if (length(CamPos - WorldPos) / 100.0 >= NearBandEnd)
 {
     NormalWS = normalize(N);
     AO = 1.0;
@@ -165,6 +204,7 @@ float nearBand = saturate((NearBandEnd - dist) / max(NearBandEnd - NearBandStart
     src = src.replace(COMMON_ELEV, TRUE_ELEV)
     src = src.replace("if (w[i] < 0.002 || has[i] < 0.5)", "if (w[i] < 0.002 || has[i] < 0.5 || nearBand <= 0.0)")
     return src.replace("return float4(col, rough);\n", r"""float water = saturate(UV1.x);
+Spec = lerp(min(Spec, lerp(0.5, GroundSpecular, saturate(forest))), 0.5, water);
 col = lerp(col, float3(WaterR, WaterG, WaterB), water);
 rough = lerp(rough, WaterRough, water);
 NormalWS = normalize(lerp(Ng, NormalWS, nearBand * (1.0 - water)));
@@ -194,7 +234,7 @@ def build_material(meta):
     bg = build_ground
     st = unreal.MaterialSamplerType
     uvs = []
-    for i in (1, 2, 3):
+    for i in (1, 2, 3, 0):
         uv = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -2000, 200 + 100 * i)
         uv.set_editor_property("coordinate_index", i)
         uvs.append(uv)
@@ -207,20 +247,21 @@ def build_material(meta):
         "GroundOriginX": sp(mat, "GroundOriginX", 0.0, -2000, 0),
         "GroundOriginY": sp(mat, "GroundOriginY", 0.0, -2000, 100),
         "GroundSize": sp(mat, "GroundSize", 1.0, -2000, 200),
-        "UV1": uvs[0], "UV2": uvs[1], "UV3": uvs[2],
+        "UV1": uvs[0], "UV2": uvs[1], "UV3": uvs[2], "UV0": uvs[3],
         "EdgeHalf": sp(mat, "EdgeHalfM", meta["size_m"] / 2.0, -2000, 600),
         "EarthRadius": sp(mat, "EarthRadiusM", EARTH_RADIUS_M, -2000, 700),
     }
     names = {"CanopyR": "CanopyColourR", "CanopyG": "CanopyColourG", "CanopyB": "CanopyColourB",
              "CanopyAmount": "CanopyAmount", "RockTone": "RockTone", "WaterR": "WaterColourR",
              "WaterG": "WaterColourG", "WaterB": "WaterColourB", "WaterRough": "WaterRoughness",
-             "MidFadeStart": "MidFadeStartM", "MidFadeEnd": "MidFadeEndM"}
+             "MidFadeStart": "MidFadeStartM", "MidFadeEnd": "MidFadeEndM",
+             "TreeBand": "TreeBandM", "TreeFade": "TreeFadeM"}
     y = 800
     for pin, param in names.items():
         sources[pin] = sp(mat, param, PARAMS[param], -2200, y)
         y += 100
     far_inputs = ["WorldPos", "N", "CamPos", "RefElev", "GroundOriginX", "GroundOriginY", "GroundSize",
-                  "UV1", "UV2", "UV3", "EdgeHalf", "EarthRadius"] + list(names)
+                  "UV1", "UV2", "UV3", "UV0", "EdgeHalf", "EarthRadius"] + list(names)
     far = build_ground.custom_node(mat, "DistantTerrain", DISTANT_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4,
                                    far_inputs, [], -1200, 0)
     for pin in far_inputs:
@@ -244,11 +285,13 @@ def build_material(meta):
         "RockNormal": sp(mat, "RockNormalStrength", bg.ROCK_NORMAL, -2400, 1000),
         "BlendDepth": sp(mat, "HeightBlendDepth", 0.25, -2400, 1100),
         "ColourMatch": sp(mat, "ColourMatch", bg.COLOUR_MATCH, -2400, 1200),
+        "GroundSpecular": sp(mat, "GroundSpecular", PARAMS["GroundSpecular"], -2600, 0),
     })
     near_inputs = ["WorldPos", "N", "CamPos", "RefElev", "GroundOriginX", "GroundOriginY", "GroundSize",
-                   "UV1", "UV2", "UV3", "EdgeHalf", "EarthRadius", "FarCol", "NearBandStart", "NearBandEnd",
+                   "UV1", "UV2", "UV3", "UV0", "EdgeHalf", "EarthRadius", "FarCol", "NearBandStart", "NearBandEnd",
                    "NearEnd", "NearFade", "FarScale", "TriTile", "MacroTile", "WrapM", "MacroAmount", "StrataM",
-                   "RockNormal", "BlendDepth", "ColourMatch", "WaterR", "WaterG", "WaterB", "WaterRough"]
+                   "RockNormal", "BlendDepth", "ColourMatch", "WaterR", "WaterG", "WaterB", "WaterRough",
+                   "GroundSpecular"]
     y = 1300
     for layer in bg.LAYERS:
         cap = layer.capitalize()
@@ -261,13 +304,15 @@ def build_material(meta):
         y += 400
     near = build_ground.custom_node(mat, "DistantTerrainNear", near_hlsl(), unreal.CustomMaterialOutputType.CMOT_FLOAT4,
                                     near_inputs, [("NormalWS", unreal.CustomMaterialOutputType.CMOT_FLOAT3),
-                                                  ("AO", unreal.CustomMaterialOutputType.CMOT_FLOAT1)], -800, 0)
+                                                  ("AO", unreal.CustomMaterialOutputType.CMOT_FLOAT1),
+                                                  ("Spec", unreal.CustomMaterialOutputType.CMOT_FLOAT1)], -800, 0)
     for pin in near_inputs:
         mel.connect_material_expressions(sources[pin], "", near, pin)
     mel.connect_material_property(build_ground.mask(mat, near, "", "rgb", -400, 0), "", unreal.MaterialProperty.MP_BASE_COLOR)
     mel.connect_material_property(build_ground.mask(mat, near, "", "a", -400, 150), "", unreal.MaterialProperty.MP_ROUGHNESS)
     mel.connect_material_property(near, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
     mel.connect_material_property(near, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    mel.connect_material_property(near, "Spec", unreal.MaterialProperty.MP_SPECULAR)
     mat.set_editor_property("used_with_nanite", True)
     mel.recompile_material(mat)
     stats = mel.get_statistics(mat)
@@ -357,10 +402,17 @@ def place_walls(meta, actor_sub):
 
 
 def set_fog(actor_sub):
-    """Fit the map's height fog to the distant terrain (FOG_CUTOFF_M, FOG_MAX_OPACITY)."""
+    """Set the map's height fog (FOG_DENSITY, FOG_HEIGHT_FALLOFF) and fit it to the distant
+    terrain (FOG_CUTOFF_M, FOG_MAX_OPACITY), and the sky atmosphere's aerial perspective
+    (AERIAL_PERSPECTIVE_SCALE)."""
+    for sky in [a for a in actor_sub.get_all_level_actors() if isinstance(a, unreal.SkyAtmosphere)]:
+        sky.get_component_by_class(unreal.SkyAtmosphereComponent).set_editor_property(
+            "aerial_pespective_view_distance_scale", AERIAL_PERSPECTIVE_SCALE)
     fogs = [a.get_component_by_class(unreal.ExponentialHeightFogComponent)
             for a in actor_sub.get_all_level_actors() if isinstance(a, unreal.ExponentialHeightFog)]
     for fog in fogs:
+        fog.set_editor_property("fog_density", FOG_DENSITY)
+        fog.set_editor_property("fog_height_falloff", FOG_HEIGHT_FALLOFF)
         fog.set_editor_property("fog_cutoff_distance", FOG_CUTOFF_M * 100.0)
         fog.set_editor_property("fog_max_opacity", FOG_MAX_OPACITY)
     if len(fogs) != 1:
@@ -379,6 +431,12 @@ def build(meta):
     if mesh is None:
         raise RuntimeError("could not build the distant terrain mesh (see LogWildernessBuild)")
     eal.save_loaded_asset(mesh)
+    if not os.path.isfile(EDGE_COVER_FILE):
+        raise RuntimeError(f"{EDGE_COVER_FILE} is missing; run Tools/distant_mesh.py first")
+    cover = unreal.WildernessBuildLibrary.build_edge_cover_data(EDGE_COVER_FILE, EDGE_COVER_PATH)
+    if cover is None:
+        raise RuntimeError("could not build the edge cover data (see LogWildernessBuild)")
+    eal.save_loaded_asset(cover)
     place_terrain(mesh, actor_sub)
     walls = place_walls(meta, actor_sub)
     set_fog(actor_sub)

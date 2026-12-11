@@ -153,6 +153,88 @@ class Ground(unittest.TestCase):
         self.assertEqual(table[dm.bin_index(1950.0, dm.FIT_ELEV_M), 0, 0], 1.0)
 
 
+class LandCover(unittest.TestCase):
+    """The land cover colouring and the surface sampler (WILD-24)."""
+
+    def test_class_shares_sum_to_one_and_follow_the_classes(self):
+        ring = np.zeros((41, 41), np.uint8)
+        ring[:, 21:] = 3
+        sh = dm.class_shares(ring, 100.0, 400.0, 9, 10)
+        np.testing.assert_allclose(sh.sum(-1), 1.0, atol=1e-9)
+        self.assertEqual(sh[4, 0, 0], 1.0)       # far west: all class 0
+        self.assertEqual(sh[4, 8, 3], 1.0)       # far east: all class 3
+        self.assertTrue(0.0 < sh[4, 4, 3] < 1.0)  # the sample on the boundary mixes both
+
+    def test_mix_classes_weights_each_class_table(self):
+        ne = int(round((dm.FIT_ELEV_M[1] - dm.FIT_ELEV_M[0]) / dm.FIT_ELEV_M[2]))
+        ns = int(round((dm.FIT_SLOPE_DEG[1] - dm.FIT_SLOPE_DEG[0]) / dm.FIT_SLOPE_DEG[2]))
+        tables = np.zeros((2, ne, ns, 2))
+        tables[0, ..., 0] = 1.0
+        tables[1, ..., 1] = 1.0
+        out = dm.mix_classes(tables, np.array([[0.25, 0.75]]), np.array([2500.0]), np.array([10.0]))
+        np.testing.assert_allclose(out, [[0.25, 0.75]])
+
+    def test_fit_weighted_averages_and_fills_thin_bins(self):
+        elev = np.array([2000.0, 2000.0, 3000.0])
+        slope = np.zeros(3)
+        sums = np.array([[2.0], [4.0], [9.0]])
+        counts = np.array([2.0, 2.0, 1.0])
+        table, count = dm.fit_weighted(elev, slope, sums, counts, 4)
+        e = dm.bin_index(np.array([2000.0, 3000.0]), dm.FIT_ELEV_M)
+        self.assertAlmostEqual(table[e[0], 0, 0], 1.5)   # (2 + 4) / (2 + 2)
+        self.assertAlmostEqual(table[e[1], 0, 0], 1.5)   # one cell is too few: the nearest full bin
+        self.assertIsNone(dm.fit_weighted(elev, slope, sums, counts, 100)[0])
+
+    def test_surface_gives_the_triangles_height_outside_only(self):
+        # A ring of two triangles per 10 m quad around a 20 m square, on the plane z = x + 2y.
+        xs = np.arange(-30.0, 31.0, 10.0)
+        gx, gy = np.meshgrid(xs, xs)
+        pos = np.stack([gx.ravel(), gy.ravel(), (gx + 2 * gy).ravel()], 1) * 100.0
+        n = len(xs)
+        tris = []
+        for r in range(n - 1):
+            for c in range(n - 1):
+                a, b, d, e = r * n + c, r * n + c + 1, (r + 1) * n + c, (r + 1) * n + c + 1
+                tris += [(a, b, e), (a, e, d)]
+        surf = dm.Surface(pos, np.array(tris), 10.0, 20.0, bucket_m=7.0)
+        x = np.array([-25.0, 13.3, 0.0, 29.9, 2.0])
+        y = np.array([4.0, -17.7, -12.5, 29.9, 2.0])
+        z = surf.z_m(x, y)
+        np.testing.assert_allclose(z[:4], x[:4] + 2 * y[:4], atol=1e-9)
+        self.assertTrue(np.isnan(z[4]), "inside the square there is no surface")
+
+    def test_edge_cover_strips_tile_the_band_once(self):
+        half, width, step = 100.0, 20.0, 2.5
+        hits = {}
+        for _, x0, y0, nx, ny in dm.edge_cover_strips(half, width, step):
+            for j in range(ny):
+                for i in range(nx):
+                    key = (round(x0 + i * step, 3), round(y0 + j * step, 3))
+                    hits[key] = hits.get(key, 0) + 1
+        pts = np.array(list(hits))
+        reach = np.abs(pts).max(axis=1)
+        self.assertTrue(((reach >= half - 1e-9) & (reach <= half + width + 1e-9)).all())
+        n_side = int(round(2 * (half + width) / step)) + 1
+        n_hole = int(round(2 * half / step)) - 1
+        self.assertEqual(len(hits), n_side * n_side - n_hole * n_hole)
+        # North and south carry the corners; the edge lines of west and east meet them once.
+        self.assertTrue(all(v <= 2 for v in hits.values()))
+
+    def test_edge_cover_file_round_trip(self):
+        strips = [(name, x0, y0, nx, ny, np.arange(nx * ny, dtype=np.float32).reshape(ny, nx),
+                   np.full((ny, nx, 3), 7, np.uint8)) for name, x0, y0, nx, ny in dm.edge_cover_strips(50.0, 10.0, 2.5)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "e.bin"
+            dm.write_edge_cover(strips, 50.0, path)
+            (half, width, step), back = dm.read_edge_cover(path)
+        self.assertEqual((half, width, step), (5000.0, dm.EDGE_COVER_M * 100, dm.EDGE_COVER_STEP_M * 100))
+        self.assertEqual(len(back), 4)
+        for (_, x0, y0, nx, ny, z, cov), (bx0, by0, bnx, bny, bz, bcov) in zip(strips, back):
+            self.assertEqual((bx0, by0, bnx, bny), (x0 * 100, y0 * 100, nx, ny))
+            np.testing.assert_array_equal(bz, z)
+            np.testing.assert_array_equal(bcov, cov)
+
+
 class Build(unittest.TestCase):
     """The whole mesh from the committed SourceData/generated files."""
 
@@ -241,6 +323,53 @@ class Build(unittest.TestCase):
         self.assertEqual(col.shape[1], len(dm.CHANNELS))
         np.testing.assert_allclose(col[:, :4].sum(1), 1.0, atol=0.02)
 
+    def test_colours_follow_the_land_cover(self):
+        # Past the rim's fade, forest classes carry more forest share than sagebrush and
+        # meadow, and only land cover or a real snowline puts snow on the mesh.
+        import distant_grids
+        _, (cell, n, ring), _ = distant_grids.load_landcover()
+        pos = self.mesh["pos"] / 100
+        col = self.mesh["col"]
+        x, y = pos[:, 0], pos[:, 1]
+        far = np.abs(pos[:, :2]).max(axis=1) > self.playable.half + dm.COVER_FADE_M
+        c = np.clip(np.rint(x / cell + (n - 1) / 2).astype(int), 0, n - 1)
+        r = np.clip(np.rint(y / cell + (n - 1) / 2).astype(int), 0, n - 1)
+        cls = ring[r, c]
+        forest = col[far & np.isin(cls, [1, 2]), 4].mean()
+        open_ground = col[far & np.isin(cls, [4, 5]), 4].mean()
+        self.assertGreater(forest, open_ground + 0.3)
+        # The plants: sagebrush flats carry sage, meadows grass, forests little of either.
+        sage, meadow, trees = (col[far & np.isin(cls, k)][:, 5:7].mean(0) for k in ([4], [5], [1, 2]))
+        self.assertGreater(sage[1], meadow[1] + 0.2)
+        self.assertGreater(meadow[0], trees[0] + 0.2)
+        self.assertGreater(sage[1], trees[1] + 0.3)
+        elev =pos[:, 2] + dm.curvature_drop_m(x, y, self.playable.half) + self.playable.ref
+        # The playable map's snowline is 3050 m, up to 225 m lower in places, blended over 140 m.
+        low = far & (elev < 2700.0) & (cls != 8)
+        self.assertLess(float(col[low, 3].max()), 0.02, "no snow below the snowline unless the land cover says so")
+        near_line = far & (elev >= 2700.0) & (elev < 2900.0) & (cls != 8)
+        self.assertLess(float(col[near_line, 3].mean()), 0.01)
+
+    def test_edge_cover_samples_sit_on_the_mesh(self):
+        half = self.playable.half
+        surf = dm.Surface(self.mesh["pos"], self.mesh["tris"], half, dm.EDGE_COVER_M + 10.0)
+        strips = dm.edge_cover(surf)
+        self.assertEqual([s[0] for s in strips], ["north", "south", "west", "east"])
+        for name, x0, y0, nx, ny, z, cov in strips:
+            with self.subTest(strip=name):
+                self.assertTrue(np.isfinite(z).all())
+                self.assertEqual(cov.shape, (ny, nx, 3))
+                # The edge line itself: the rim's own heights.
+                rim_xy, rim_z = self.mesh["rim"]
+                if name in ("north", "south"):
+                    row = ny - 1 if name == "north" else 0
+                    xs = x0 + np.arange(nx) * dm.EDGE_COVER_STEP_M
+                    keep = np.abs(xs) <= half
+                    t = dm.rim_param(xs[keep], np.full(keep.sum(), y0 + row * dm.EDGE_COVER_STEP_M), half)
+                    want = dm.loop_value_at(rim_z, t) - self.playable.ref
+                    np.testing.assert_allclose(z[row, keep] / 100.0, want, atol=0.05)
+                self.assertGreater(int(cov[..., 0].max()), 100, "some grass grows past every edge")
+
     def test_write_read_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "m.bin"
@@ -249,7 +378,10 @@ class Build(unittest.TestCase):
             self.assertEqual((len(vert), len(tris)), (nv, nt))
             np.testing.assert_allclose(vert["p"], self.mesh["pos"], rtol=1e-6, atol=0.01)
             np.testing.assert_array_equal(tris, self.mesh["tris"])
-            np.testing.assert_allclose(vert["g"][:, :5] / 255, self.mesh["col"], atol=0.5 / 255 + 1e-9)
+            tol = 0.5 / 255 + 1e-9
+            np.testing.assert_allclose(vert["g"][:, :5] / 255, self.mesh["col"][:, :5], atol=tol)
+            np.testing.assert_allclose(vert["g"][:, 5] / 255, self.mesh["water"], atol=tol)
+            np.testing.assert_allclose(vert["g"][:, 6:8] / 255, self.mesh["col"][:, 5:7], atol=tol)
             self.assertEqual(path.stat().st_size, 12 + nv * 32 + nt * 12)
 
 

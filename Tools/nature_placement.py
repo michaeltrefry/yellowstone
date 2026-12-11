@@ -37,6 +37,17 @@ says how many records each kind and role has):
   sink        fraction of the mesh's height pushed below the ground
   variant     0..1, picks the mesh among the kind's present meshes
   role        0 = full-size (blocks if the kind has collision), 1 = sapling (never blocks)
+
+Past the edge (WILD-24): the same rules run again over the band of land cover around the
+map (SourceData/generated/teton_distant_landcover_band.png, BAND_M wide; heights from the
+distant terrain mesh's own surface, Tools/distant_mesh.py), with their own seed, and keep
+what lies past the edge: trees across the whole band, thinning out over its last
+TREE_FADE_M (where the distant mesh's canopy colour takes over, build_distant.py), and
+only what can be seen from inside the map of the rest (rocks and young aspen within their
+draw distance of the edge, saplings within SAPLING_REACH_M). Nothing stands on water: the
+band's water class, or a lake on the distant height data. These go to
+Saved/Nature/placement_band.bin with one more field, z: the ground height (world cm) on the
+distant mesh, since there is no landscape there to stand on (build_nature.py).
 """
 
 from __future__ import annotations
@@ -49,6 +60,8 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parents[1]
 GEN = ROOT / "SourceData/generated"
@@ -92,6 +105,8 @@ class Inputs:
         self.cell_cm = float(cell_cm)
         self.origin_cm = tuple(origin_cm)
         self.size_cm = self.cells * self.cell_cm
+        # Cells near cliffs (cliff_zone), if given; place() works it out otherwise.
+        self.zone = None
         self._terrain_fields()
 
     @classmethod
@@ -164,6 +179,8 @@ def in_any_lake(x, y, lakes):
 def lake_margin_mask(inputs: Inputs, margin_m: float):
     """Raster (LAKE_RASTER_M cells over the map) of lake outlines grown by margin_m."""
     n = int(round(inputs.size_cm / (LAKE_RASTER_M * 100)))
+    if not inputs.lakes:
+        return np.zeros((n, n), bool)
     img = Image.new("L", (n, n), 0)
     draw = ImageDraw.Draw(img)
     scale = 1.0 / (LAKE_RASTER_M * 100)
@@ -356,7 +373,7 @@ def place(inputs: Inputs, seed=SEED, density=1.0):
     def cliff_rock(x, y, r, c):
         return (cls[r, c] == ids["bare_rock"]) * (slope[r, c] > 30.0)
 
-    zone = cliff_zone(inputs)
+    zone = cliff_zone(inputs) if inputs.zone is None else inputs.zone
 
     def scree(x, y, r, c):
         s = slope[r, c]
@@ -376,17 +393,98 @@ def place(inputs: Inputs, seed=SEED, density=1.0):
     return {k: out.get(k, np.empty((0, len(FIELDS)), np.float32)) for k in KINDS}
 
 
-def write(placement, out_dir: Path = OUT_DIR):
+# --- past the edge (WILD-24) -----------------------------------------------------------
+
+BAND_SEED = 24
+BAND_FIELDS = FIELDS + ("z",)
+# The band of trees past the edge (m): the land cover band's width (prepare_landcover.BAND_M,
+# two nature cells), and the stretch at its end over which the trees thin out to none.
+# build_distant.py fades the distant mesh's canopy colour in over the same stretch.
+BAND_M = 2540.0
+TREE_FADE_M = 800.0
+# How far past the edge each kind can be seen from inside the map (its draw distance,
+# build_nature.KIND_SETTINGS cull_m; saplings build_nature.SAPLING_END_M).
+BAND_REACH_M = {"aspen_young": 400.0, "boulders": 300.0, "scree": 120.0, "cliff_rock": 600.0}
+SAPLING_REACH_M = 35.0
+# Nothing where the distant height data has more than this share of lake.
+BAND_WATER_MAX = 0.1
+# Past the edge the slope is the edge cell's out to SLOPE_CARRY_M (past the scree's reach),
+# then gives way to the distant mesh's over SLOPE_FADE_M.
+SLOPE_CARRY_M = 150.0
+SLOPE_FADE_M = 100.0
+
+
+def band_inputs(surface, gen: Path = GEN, inner: Inputs | None = None):
+    """Inputs over the land cover band (the playable map and BAND_M around it): its classes,
+    and heights from the playable map inside and from surface (a distant_mesh.Surface)
+    outside, at the class cells' centres."""
+    import distant_grids
+    terrain = json.loads((gen / "teton_terrain.json").read_text(encoding="utf-8"))
+    _, _, (cell, origin, band) = distant_grids.load_landcover(gen)
+    inner = inner or Inputs.load(gen)
+    n = band.shape[0]
+    pad = (n - inner.cells) // 2
+    if pad * 2 + inner.cells != n or abs(origin * 100.0 + pad * inner.cell_cm - inner.origin_cm[0]) > 1.0:
+        raise ValueError("the land cover band is not the playable class grid extended evenly")
+    import distant_mesh
+    c = origin + (np.arange(n) + 0.5) * cell
+    x, y = np.meshgrid(c, c)
+    half = inner.size_cm / 200.0
+    # The true elevation: the mesh sits lower by the Earth's curvature outside the square.
+    elev = surface.z_m(x, y) + terrain["ref_elev_m"] + distant_mesh.curvature_drop_m(x, y, half)
+    elev[pad:pad + inner.cells, pad:pad + inner.cells] = inner.elev_m
+    if np.isnan(elev).any():
+        raise ValueError(f"{int(np.isnan(elev).sum())} band cells are off the distant mesh")
+    out = Inputs(band, elev, [], inner.class_ids, cell * 100.0, (origin * 100.0, origin * 100.0))
+    # The mesh's 100 m triangles are smoother than the 10 m heights, so few cells past the edge
+    # are steep enough for cliffs and scree. The edge cells' slopes carry outward instead, out
+    # to SLOPE_CARRY_M, then give way to the mesh's over SLOPE_FADE_M.
+    idx = np.clip(np.arange(n) - pad, 0, inner.cells - 1)
+    carried = inner.slope_deg[idx[:, None], idx[None, :]]
+    d = np.maximum(np.abs(x), np.abs(y)) - half
+    w = np.clip((SLOPE_CARRY_M + SLOPE_FADE_M - d) / SLOPE_FADE_M, 0.0, 1.0)
+    out.slope_deg = np.where(d > 0.0, w * carried + (1.0 - w) * out.slope_deg, out.slope_deg)
+    # Likewise which cells are near cliffs (the scree's ground), out to SLOPE_CARRY_M.
+    zone = cliff_zone(inner)[idx[:, None], idx[None, :]]
+    out.zone = np.where((d > 0.0) & (d <= SLOPE_CARRY_M), zone, cliff_zone(out))
+    return out
+
+
+def place_band(surface, half_m, water=None, gen: Path = GEN, inputs: Inputs | None = None, density=1.0):
+    """{kind: float32 records (N x len(BAND_FIELDS))} past the playable edge (half_m from the
+    centre). water(x m, y m) -> lake share of the distant height data, or None."""
+    inputs = inputs or band_inputs(surface, gen)
+    rng = np.random.default_rng(BAND_SEED + 1)
+    out = {}
+    for kind, rec in place(inputs, seed=BAND_SEED, density=density).items():
+        x, y = rec[:, 0].astype(np.float64) / 100.0, rec[:, 1].astype(np.float64) / 100.0
+        d = np.maximum(np.abs(x), np.abs(y)) - half_m
+        sapling = rec[:, FIELDS.index("role")] == ROLE_SAPLING
+        keep = d >= 0.0
+        if kind in BAND_REACH_M:
+            keep &= d < BAND_REACH_M[kind]
+        else:
+            keep &= np.where(sapling, d < SAPLING_REACH_M, rng.random(len(d)) < np.clip((BAND_M - d) / TREE_FADE_M, 0, 1))
+        if water is not None:
+            keep &= water(x, y) <= BAND_WATER_MAX
+        rec, x, y = rec[keep], x[keep], y[keep]
+        z = surface.z_m(x, y) * 100.0
+        ok = ~np.isnan(z)
+        out[kind] = np.concatenate([rec[ok], z[ok, None].astype(np.float32)], axis=1)
+    return out
+
+
+def write(placement, out_dir: Path = OUT_DIR, stem="placement", fields=FIELDS, seed=SEED):
     out_dir.mkdir(parents=True, exist_ok=True)
-    meta = {"fields": list(FIELDS), "seed": SEED, "kinds": []}
-    with open(out_dir / "placement.bin", "wb") as fh:
+    meta = {"fields": list(fields), "seed": seed, "kinds": []}
+    with open(out_dir / f"{stem}.bin", "wb") as fh:
         for kind in KINDS:
             rec = placement[kind]
             role = rec[:, FIELDS.index("role")]
             meta["kinds"].append({"name": kind, "count": int(len(rec)),
                                   "saplings": int((role == ROLE_SAPLING).sum())})
             fh.write(np.ascontiguousarray(rec, dtype="<f4").tobytes())
-    (out_dir / "placement.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    (out_dir / f"{stem}.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     return meta
 
 
@@ -431,6 +529,19 @@ def main():
     for k in meta["kinds"]:
         print(f"Wilderness placement: {k['name']} {k['count']} ({k['saplings']} saplings)")
     print(f"Wilderness placement: wrote {OUT_DIR / 'placement.bin'}")
+
+    import distant_grids
+    import distant_mesh
+    half = inputs.size_cm / 200.0
+    surface = distant_mesh.load_surface(BAND_M + 50.0)
+    _, levels = distant_grids.load_levels()
+    wcell, wn, _, wgrid = levels[0]
+    band = place_band(surface, half, lambda x, y: distant_mesh.sample_level(wgrid, wn, wcell, x, y),
+                      inputs=band_inputs(surface, inner=inputs), density=density)
+    meta = write(band, stem="placement_band", fields=BAND_FIELDS, seed=BAND_SEED)
+    for k in meta["kinds"]:
+        print(f"Wilderness placement past the edge: {k['name']} {k['count']} ({k['saplings']} saplings)")
+    print(f"Wilderness placement: wrote {OUT_DIR / 'placement_band.bin'}")
 
 
 if __name__ == "__main__":

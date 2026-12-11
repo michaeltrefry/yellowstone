@@ -44,8 +44,9 @@ with hardware ray tracing, Lumen and Nanite (see *Mac notes*).
 - **Distant terrain (WILD-18).** Beyond the playable square the real land runs on to the
   horizon: one Nanite static mesh, `SM_DistantTerrain`, from USGS 100 m data out to
   99.6 km, then a smooth plain to 300 km, curved with the Earth. It has no collision;
-  four blocking volumes (`MapEdge_*`) on the map's edges stop the player. See *Distant
-  terrain*.
+  four blocking volumes (`MapEdge_*`) on the map's edges stop the player. Its colours
+  come from the real land cover (LANDFIRE), and trees, rocks, grass and sagebrush carry on
+  past the edge (WILD-24). See *Distant terrain*.
 - **Player start** on the east shore of Jenny Lake, facing Grand Teton.
 
 **Player (`AWildernessCharacter`).** All input is created in code; there are no
@@ -109,7 +110,7 @@ Useful views:
 | `Tools/test_water.py` | 1/8-scale test map `/Game/Test/WaterTest` with mesh Jenny + Leigh lakes (git-ignored). |
 | `Tools/check_fab.py` | Fails if Fab / Megascans content or a built World Partition HLOD is committed (see *Keeping Fab content out of git*). Run it bare for the whole tree, or with `--staged`. Tests: `python3 Tools/test_check_fab.py`. |
 | `Tools/nature_assets.json` + `nature_assets.py` | The Fab asset table: which model each kind of plant, rock and ground surface uses (see [FAB_ASSETS.md](FAB_ASSETS.md) for what is in use and what to add). Placement scripts take paths only from here. `Tools/check_nature_assets.py` (editor script) logs which kinds this checkout has; `build_tetons.py` logs the same at the start. Tests: `python3 Tools/test_nature_assets.py`. |
-| `Tools/nature_placement.py` | Where every tree and rock goes (plain Python, numpy + Pillow) → `Saved/Nature/placement.bin`; `--check-lakes` counts built instances inside lake outlines. Tests: `python3 Tools/test_nature_placement.py`. See *Forests and rocks*. |
+| `Tools/nature_placement.py` | Where every tree and rock goes (plain Python, numpy + Pillow) → `Saved/Nature/placement.bin`, and past the edge → `placement_band.bin` (WILD-24; needs `Saved/Distant/distant_mesh.bin`, so `build_tetons.sh` runs `distant_mesh.py` first); `--check-lakes` counts built instances inside lake outlines. Tests: `python3 Tools/test_nature_placement.py`. See *Forests and rocks*. |
 | `Tools/ground_cover.py` | The ground maps (plain Python, numpy + Pillow) → `Saved/Ground/`: what the ground is made of and how dense each kind of grass grows, from the class map and the lake outlines; `--snow` prepares the Windswept Snow textures; `--check-lakes` tests a game run's grass against the lake outlines. Tests: `python3 Tools/test_ground_cover.py`. See *Textured ground and grass*. |
 | `Tools/build_ground.py` + `build_ground.sh` | The terrain material (with the close-up relief), its instance, the ground maps' textures, the landscape grass types and Nanite on the landscape, with skirts against cracks between its proxies (called by `build_tetons.py`; the .sh rebuilds only the ground of a saved map, about 4 min for the Tetons, 6 min when it also builds the landscape's Nanite meshes, 1 min for the test map). |
 | `Tools/build_nature.py` + `build_nature.sh` | Builds the forests and rocks into the open map from `placement.bin` (called by `build_tetons.py`; the .sh rebuilds only the nature of the saved map, about 3 min). |
@@ -119,8 +120,9 @@ Useful views:
 | `Tools/streaming.py` + `streaming.sh` | World Partition streaming setup (grid, loading range, HLOD layer, which actors stream). `build_tetons.py` and `build_nature.py` call it; the .sh applies it to a saved map without rebuilding. See *Streaming and HLODs*. |
 | `Tools/build_hlods.sh` | Builds the map's HLODs locally (about 4 min). Run after every map or nature build, and once in a fresh clone. `build_tetons.sh` / `.ps1` run it at the end. |
 | `Tools/prepare_distant.py` | USGS 3DEP 100 m download around the map (`SourceData/raw/distant/`) → `SourceData/generated/teton_distant*` (16-bit height PNGs at 100, 200 and 400 m cells, lake-share PNGs, `teton_distant.json`). Checks the grids against the playable heightmap. Tests: `Tools/.venv/bin/python -I Tools/test_prepare_distant.py`. See *Distant terrain*. |
-| `Tools/distant_mesh.py` + `distant_grids.py` | The distant terrain mesh (plain Python, numpy + Pillow only, about 9 s; `distant_grids.py` reads the height grids without `prepare_distant.py`'s heavier imports) → `Saved/Distant/distant_mesh.bin`. Tests: `Tools/.venv/bin/python -I Tools/test_distant_mesh.py` (about 10 s). |
-| `Tools/build_distant.py` + `build_distant.sh` | `M_DistantTerrain`, `MI_DistantTerrain`, `SM_DistantTerrain` (built in C++ by `UWildernessBuildLibrary::BuildDistantTerrainMesh`), the `DistantTerrain` actor, the four `MapEdge_*` walls and the height fog's cutoff (called by `build_tetons.py`; the .sh runs `distant_mesh.py` and updates a saved map, about 1 min). |
+| `Tools/prepare_landcover.py` | The land cover around the map (WILD-24): LANDFIRE 2025 EVT at 90 m (`SourceData/raw/distant/LF2025_EVT_90m_*.tif`, git-ignored) → `SourceData/generated/teton_distant_landcover*` (the nine classes at 100 m out to 99.6 km, and at 10 m over the map and 2.54 km around it). About 10 s. Tests: `Tools/.venv/bin/python -I Tools/test_prepare_landcover.py`. |
+| `Tools/distant_mesh.py` + `distant_grids.py` | The distant terrain mesh (plain Python, numpy + Pillow only, about 12 s; `distant_grids.py` reads the height and land cover grids without `prepare_distant.py`'s heavier imports) → `Saved/Distant/distant_mesh.bin`, and the ground cover past the edge → `Saved/Distant/edge_cover.bin`. Tests: `Tools/.venv/bin/python -I Tools/test_distant_mesh.py` (about 10 s). |
+| `Tools/build_distant.py` + `build_distant.sh` | `M_DistantTerrain`, `MI_DistantTerrain`, `SM_DistantTerrain` (built in C++ by `UWildernessBuildLibrary::BuildDistantTerrainMesh`), `DA_EdgeCover` (`BuildEdgeCoverData`), the `DistantTerrain` actor, the four `MapEdge_*` walls and the height fog's cutoff (called by `build_tetons.py`; the .sh runs `distant_mesh.py` and updates a saved map, about 1 min). |
 | `Tools/install_hooks.sh` | One-time setup, `sh Tools/install_hooks.sh`: installs a pre-commit hook that runs `check_fab.py --staged`. |
 | `Tools/probe_tetons.py` | Read-only height probe of the saved map. |
 | `Tools/test_views.py` + `view_check.sh` | The five fixed test views (Jenny Lake shore, sagebrush flats, forest edge, alpine lake, Grand Teton slope) and the check that photographs each and logs its frame rate, rendered off-screen at exactly 1920x1080 with vsync off (`Tools/view_check.sh [view]`, about 4 min). Report and per-view game logs in `Saved/ViewCheck/`. "1% low" is the frame rate at the 99th-percentile frame time. `EXTRA_CMDS='cvar value,...'` appends console commands to the run, to A/B a setting without editing config (`WARMUP` / `MEASURE` set the seconds). |
@@ -777,11 +779,21 @@ evaluates them in numpy on the playable map's 10 m class cells instead, then:
 
 - at the rim each vertex takes its own edge cell's grass, dirt, rock and snow weights and
   forest share;
-- further out, a table fitted on the playable map gives the mean weights by elevation and
-  by slope measured at the ring's cell size;
-- the editor puts the weights in UV channels 1–3 (vertex colours are stored as sRGB
+- further out (WILD-24) they follow the real land cover: `Tools/prepare_landcover.py`
+  classifies LANDFIRE 2025 EVT at 90 m into the playable map's nine classes with
+  `prepare_vegetation.py`'s own rules (developed land and quarries take the land around
+  them) → `teton_distant_landcover.png` (100 m samples out to 99.6 km). Per class, a table
+  fitted on the playable map's cells of that class gives the mean weights by elevation and
+  by slope at the ring's cell size; each vertex mixes the tables by its share of each class
+  (tent-filtered over about two cells). So a forest is forest at any height, a sagebrush flat
+  is sage and soil, and snow lies where the land cover has snow or above the playable map's
+  own snowline (3050 m, up to 225 m lower in places). The rim's own values blend in over
+  `COVER_FADE_M` (200 m). The 90 m classes agree with the playable map's 10 m classes at
+  82% of its cells;
+- the editor puts the weights in UV channels 1–3 (and the plant cover in 0) (vertex colours are stored as sRGB
   bytes and would come back wrong), and the material mixes the terrain material's plain
-  colours by them, with a dark canopy over the forest share and dark water over lakes;
+  colours by them, with a dark canopy over about the forest share of the ground (past the
+  band of real trees beyond the edge, see below) and dark water over lakes;
 - within 1 km of the camera a second node draws the terrain material's own textured
   ground (`build_ground.GROUND_HLSL`, with the mesh's weights instead of the class map)
   and fades it into the plain colours by 3 km (`NEAR_BAND_M`); past 3 km it samples no
@@ -860,29 +872,97 @@ The textured band first ran its noise on every distant pixel and cost the summit
 −0.65 and +0.07 ms (measured before that early return). The skirts and the textured band are in both columns (the band only
 shows with the distant terrain on).
 
+**Land cover from afar (WILD-24 fix round).**
+
+- Past the grass and sagebrush's draw distance (35–50 m and 70–100 m) the ground takes on
+  their colour (`build_ground.VEG`, `veg_hlsl`): grass a darker green, sagebrush a lighter
+  grey-green, weighted by the cover map. Both the terrain material and the distant
+  material use it. The distant mesh carries the grass and sage cover in UV channel 0
+  (`distant_mesh.CHANNELS`, 8 bytes a vertex). Nanite keeps only UV channels 0–3: a
+  fifth channel reads as 0.
+- Where plants cover half the ground or more, its specular drops to 0, and under trees the
+  distant material's drops to `GroundSpecular` (0.1). At the low angles the ground is seen
+  at past 100 m, Unreal keeps a grazing reflection for any specular over about 0.05. The
+  distant mesh is out of Lumen's scene, so it reflects the bright sky. That sheen, more
+  than the bare soil's colour, made the pale band past the plants, and made the forest
+  floor past the wall pale grey-lavender. Evidence: `ShowFlag.Specular 0` turned both
+  olive and brown, while the base colour was already the same across the seam.
+- The canopy covers forest-class ground (forest share 0.7–0.95) in full, aspen by half,
+  and sagebrush and meadow (under 0.25) only in scattered stands. Rocky forest slopes keep
+  it; only snow hides it.
+- Haze: height fog density 0.0015 → 0.0003 (`build_distant.FOG_DENSITY`, set by
+  `set_fog` and `build_tetons.build_sky`). Aerial perspective distance scale 1.0 → 0.25
+  (`AERIAL_PERSPECTIVE_SCALE`); at 1.0 the aerial perspective did most of the haze.
+  Halving the sky atmosphere's Rayleigh and Mie scattering for the map's 2000 m datum
+  barely changed the summit view, so they stay at their defaults.
+
+**Past the edge (WILD-24).** The plants carry on past the wall:
+
+- `teton_distant_landcover_band.png`: 10 m classes over the map and 2.54 km around it.
+  Inside it is `teton_vegetation.png` cell for cell; outside, the 90 m classes with their
+  stair-steps rounded, and within 80 m of the edge the edge cells carried outward and
+  thinning out in noisy patches, so stands run on across the edge (99.8% of the first
+  cells past the edge match the edge cell beside them).
+- Trees and rocks: `nature_placement.py` runs the same rules over that band with its own
+  seed and keeps what lies past the edge → `Saved/Nature/placement_band.bin`, with each
+  record's ground height on the distant mesh (`distant_mesh.Surface`: the mesh's own
+  triangles). Trees fill the band and thin out over its last 800 m, where the distant
+  material's canopy colour fades in (`TreeBandM`, `TreeFadeM`); rocks and young aspen only
+  within their draw distance of the edge, saplings within 35 m; nothing on the land cover's
+  water or a lake of the distant height data. `build_nature.py` puts them in
+  `NatureEdge_<row>_<col>` cells on the same 1270 m grid (136 cells: about 583,000 pines
+  and spruces, 37,000 aspens, 14,600 rocks), standing at their recorded height, with no
+  colliders and only the groups that can be seen from inside (near meshes within 55 m of
+  the edge, billboard bands and cards within their end distance). They stream and get HLODs
+  like the rest. Past the edge the slopes come from the 100 m mesh, which has 2–4 times
+  fewer cells over 45° than the 10 m map, so rock density dropped at the edge (scree from
+  1804 to 1045 per km² on the west edge). For the first 150 m the band takes the edge
+  column's slopes and cliff zones, blending into the mesh's over the next 100 m
+  (`SLOPE_CARRY_M`, `SLOPE_FADE_M`): scree is now 1551 per km² there (north 1633 inside, 1521
+  outside; south 847, 500). Band elevations include the Earth-curvature drop, as the edge
+  cover does.
+- Grass, wildflowers and sagebrush: the landscape grass types grow only on the landscape,
+  and a static copy of them over the band would be millions of instances. Instead
+  `UWildernessEdgeCover` (a game-world subsystem) grows the same varieties (mesh, density,
+  scale, cull distances, shadows) at run time on the distant mesh, from `DA_EdgeCover`
+  (`distant_mesh.py` → `Saved/Distant/edge_cover.bin` → `BuildEdgeCoverData`): four strips
+  of samples every 2.5 m out to 100 m past the edge (the sagebrush's end cull distance), with
+  the mesh's height and the terrain material's grass output (`COVER_HLSL`'s rules on the
+  band's classes). It makes 50 m tiles when the camera comes within 100 m of them (at most
+  two a frame) and drops them past 120 m; anywhere else it does nothing. Placement is a
+  jittered grid fixed in the world, so a tile made again grows the same plants.
+  `wild.EdgeCover 0` turns it off for A/B runs. Like the landscape grass it follows
+  `grass.DensityScale` (for grass types with density scaling on) and
+  `grass.CullDistanceScale`, and remakes its tiles when either changes. Its root component
+  is Static, like the grass components on it.
+
+GPU time of WILD-24 (fix round included) against the map before it (80caede), median ms
+over 1200 frames, interleaved, three rounds:
+
+| View | Before | After | After − before, per round (median) |
+|---|---|---|---|
+| sagebrush_flats | 12.95, 12.75, 12.69 | 13.14, 13.04, 12.89 | +0.19, +0.29, +0.20 (+0.20) |
+| summit, looking west | 11.63, 11.59, 11.51 | 11.75, 11.34, 11.36 | +0.12, −0.25, −0.15 (−0.15) |
+| 250 m inside the east edge | 12.49, 12.16, 12.28 | 12.60, 12.55, 12.46 | +0.11, +0.39, +0.18 (+0.18) |
+
 **Known limits.**
 
-- Grass, sagebrush, trees and rocks stop at the edge: their placement needs the class map
-  and snaps to the landscape, and neither goes past the square. From 250 m inside, at eye
-  height, the vegetation ends in a line and the textured band behind it reads as bare
-  plain (photos `Saved/WILD18/a3_*`).
-- From the peaks the far land is pale (see *Colour*); the playable map's own valleys are
-  as pale at the same distance.
-- The fitted table knows only the playable map: its gentle ground at 2600–3000 m is cirque
-  floors and plateaus with bare rock and some snow, so the distant forested slopes at
-  those heights west of the Tetons come out grey rock with little forest.
+- Past the edge the classes come from 90 m cells: stands are rounder and coarser than the
+  playable map's 10 m ones.
 - Small dark cloud specks sit on the far horizon from the peaks: distant cloud bases
   under the height fog, against the sky the fog no longer covers.
 - Above about 3,100 m the distant mountains are mostly snow, as the terrain material makes
-  the playable peaks; the table reproduces the playable map's rules, not the real snow
-  cover of the Wind Rivers or the Absarokas.
+  the playable peaks: the per-class tables carry the playable map's snowline, and LANDFIRE
+  marks snow and ice on only 0.15% of the ring, so this is the game's snowline, not the
+  real snow cover of the Wind Rivers or the Absarokas.
 - North-south the data reaches 138 km from the centre but the mesh uses only 99.6 km
   (a square); the skirt carries on from there.
 
 **Iterating.** `Tools/build_distant.sh` rebuilds the mesh, material, actor, walls and fog
 settings in the saved map in about 1 min; `build_tetons.py` calls the same `build()`.
-`M_DistantTerrain`, `MI_DistantTerrain` and `SM_DistantTerrain` are build products like the other
-generated `Content/Terrain` assets: not committed yet. `wild.DistantTerrain 0` (console,
+`M_DistantTerrain`, `MI_DistantTerrain`, `SM_DistantTerrain` and `DA_EdgeCover` are build products like the other
+generated `Content/Terrain` assets: not committed yet. The trees past the edge stand on the
+mesh: after `build_distant.sh` changes it, run `build_nature.sh` and `build_hlods.sh` too. `wild.DistantTerrain 0` (console,
 not in shipping builds) hides the distant terrain for A/B runs.
 
 ## Mac notes

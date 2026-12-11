@@ -10,15 +10,17 @@ engine=${UE_ROOT:-"/Users/Shared/Epic Games/UE_5.8"}
 editor="$engine/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"
 [[ -x $editor ]] || { echo "Unreal Engine 5.8 not found; set UE_ROOT to the engine install folder" >&2; exit 1; }
 
-# Forests and rocks: where each one goes is computed first, in plain Python (numpy, Pillow).
 python=python3
 [[ -x $root/Tools/.venv/bin/python ]] && python=$root/Tools/.venv/bin/python
+# The distant terrain's mesh around the map (WILD-18), from the committed height grids and
+# land cover, and the ground cover past the edge (WILD-24).
+"$python" "$root/Tools/distant_mesh.py"
+# Forests and rocks: where each one goes is computed first, in plain Python (numpy, Pillow);
+# past the edge they stand on the distant mesh, so this comes after it.
 "$python" "$root/Tools/nature_placement.py"
 # The ground maps for the terrain material and its grass (WILD-5), and the snow textures
 # from the Launcher's Fab download if this machine has it.
 "$python" "$root/Tools/ground_cover.py" --snow
-# The distant terrain's mesh around the map (WILD-18), from the committed height grids.
-"$python" "$root/Tools/distant_mesh.py"
 # The pines' impostors (WILD-23), if not baked yet; without them the far pines stay billboards.
 [[ ${NATURE_IMPOSTORS:-1} == 0 ]] || "$root/Tools/bake_impostors.sh" || echo "impostor bake failed; far pines stay billboards" >&2
 

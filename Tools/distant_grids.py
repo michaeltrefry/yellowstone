@@ -8,6 +8,7 @@ y = (row - (n - 1) / 2) * cell (row 0 north):
   teton_distant_<cell>m.png        16-bit heights: value = (elevation - HEIGHT_BASE_M) / HEIGHT_STEP_M
   teton_distant_<cell>m_water.png  8-bit share of each cell that is a lake (0..255)
   teton_distant.json               the levels, the encoding, the source and its check
+And the land cover around the map (WILD-24, Tools/prepare_landcover.py): load_landcover.
 """
 
 from __future__ import annotations
@@ -54,3 +55,17 @@ def load_levels(gen: Path = GEN):
         out.append((float(lv["cell_m"]), int(lv["n"]),
                     meta["height_base_m"] + h.astype(np.float64) * meta["height_step_m"], w))
     return meta, out
+
+
+def load_landcover(gen: Path = GEN):
+    """The land cover around the map (Tools/prepare_landcover.py, WILD-24): (meta, ring, band).
+    ring: (cell m, n, class ids (n, n)) sampled like the height levels (x = (col - (n - 1) / 2)
+    * cell); band: (cell m, origin m, class ids) of 10 m cells over the playable map and the
+    band around it (cell (row, col) covers x from origin + col * cell)."""
+    meta = json.loads((gen / "teton_distant_landcover.json").read_text(encoding="utf-8"))
+    r, b = meta["ring"], meta["band"]
+    ring = np.asarray(Image.open(gen / r["file"]), dtype=np.uint8)
+    band = np.asarray(Image.open(gen / b["file"]), dtype=np.uint8)
+    if ring.shape != (r["n"], r["n"]) or band.shape != (b["n"], b["n"]):
+        raise RuntimeError(f"land cover grids {ring.shape}, {band.shape} do not match teton_distant_landcover.json")
+    return meta, (float(r["cell_m"]), int(r["n"]), ring), (float(b["cell_m"]), float(b["origin_m"][0]), band)

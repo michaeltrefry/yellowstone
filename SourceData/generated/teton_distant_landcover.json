@@ -1,0 +1,628 @@
+{
+ "source": {
+  "dataset": "LANDFIRE 2025 Existing Vegetation Type (LF2025_EVT_CONUS), public domain",
+  "raster_request": "https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF2025/LF2025_EVT_CONUS/ImageServer/exportImage?bbox=-1291035%2C2289075%2C-1063155%2C2518305&bboxSR=5070&imageSR=5070&size=2532%2C2547&format=tiff&pixelType=S16&noData=-9999&compression=LZW&interpolation=RSP_NearestNeighbor&f=image",
+  "raster_file": "LF2025_EVT_90m_-1291035_2289075_-1063155_2518305.tif",
+  "crs": "EPSG:5070 NAD83 / Conus Albers",
+  "box_5070": [
+   -1291035.0,
+   2289075.0,
+   -1063155.0,
+   2518305.0
+  ],
+  "cell_m": 90.0,
+  "attribute_table": "https://landfire.gov/sites/default/files/CSV/LF2025/LF2025_EVT.csv",
+  "classes_by": "prepare_vegetation.CLASS_RULES and fill_from_neighbours (developed cells)",
+  "developed_cells_filled": 85851
+ },
+ "classes": [
+  {
+   "id": 0,
+   "name": "nodata",
+   "colour": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "id": 1,
+   "name": "lodgepole_pine",
+   "colour": [
+    46,
+    110,
+    52
+   ]
+  },
+  {
+   "id": 2,
+   "name": "spruce_fir",
+   "colour": [
+    18,
+    70,
+    60
+   ]
+  },
+  {
+   "id": 3,
+   "name": "aspen",
+   "colour": [
+    150,
+    200,
+    60
+   ]
+  },
+  {
+   "id": 4,
+   "name": "sagebrush",
+   "colour": [
+    180,
+    170,
+    120
+   ]
+  },
+  {
+   "id": 5,
+   "name": "meadow",
+   "colour": [
+    225,
+    215,
+    90
+   ]
+  },
+  {
+   "id": 6,
+   "name": "willow_wetland",
+   "colour": [
+    110,
+    190,
+    170
+   ]
+  },
+  {
+   "id": 7,
+   "name": "bare_rock",
+   "colour": [
+    140,
+    130,
+    125
+   ]
+  },
+  {
+   "id": 8,
+   "name": "snow",
+   "colour": [
+    245,
+    250,
+    255
+   ]
+  },
+  {
+   "id": 9,
+   "name": "water",
+   "colour": [
+    40,
+    90,
+    200
+   ]
+  }
+ ],
+ "ring": {
+  "file": "teton_distant_landcover.png",
+  "n": 1993,
+  "cell_m": 100.0,
+  "frame": "sample (row, col) at x = (col - (n - 1) / 2) * cell_m east, y = (row - (n - 1) / 2) * cell_m south of the map centre (prepare_terrain's projection, as the distant height grids)",
+  "class_percent": {
+   "lodgepole_pine": 12.771,
+   "spruce_fir": 26.055,
+   "aspen": 3.451,
+   "sagebrush": 23.146,
+   "meadow": 17.023,
+   "willow_wetland": 7.23,
+   "bare_rock": 7.631,
+   "snow": 0.147,
+   "water": 2.546
+  }
+ },
+ "band": {
+  "file": "teton_distant_landcover_band.png",
+  "n": 2540,
+  "cell_m": 10.0,
+  "origin_m": [
+   -12700.0,
+   -12700.0
+  ],
+  "band_m": 2540.0,
+  "pad_cells": 254,
+  "frame": "cell (row, col) covers x [origin + col * cell_m, +cell_m), y [origin + row * cell_m, +cell_m) (m east and south of the map centre); the playable class map is cells pad..pad+2031",
+  "smooth_m": 25.0,
+  "edge_blend_m": 80.0,
+  "noise_m": 30.0,
+  "seed": 24,
+  "outside_class_percent": {
+   "lodgepole_pine": 9.584,
+   "spruce_fir": 13.751,
+   "aspen": 2.104,
+   "sagebrush": 18.541,
+   "meadow": 14.488,
+   "willow_wetland": 9.547,
+   "bare_rock": 23.531,
+   "snow": 0.541,
+   "water": 7.912
+  }
+ },
+ "checks": {
+  "playable_agreement_90m": 0.8221,
+  "playable_agreement_note": "share of playable 10 m cells whose class the 90 m clip also gives at the cell centre (the 90 m clip keeps one 30 m cell in nine)",
+  "edge_continuity": {
+   "north": {
+    "past_vs_edge": 0.999,
+    "edge_vs_inside": 0.938
+   },
+   "south": {
+    "past_vs_edge": 0.9985,
+    "edge_vs_inside": 0.935
+   },
+   "west": {
+    "past_vs_edge": 0.998,
+    "edge_vs_inside": 0.8903
+   },
+   "east": {
+    "past_vs_edge": 0.9975,
+    "edge_vs_inside": 0.9227
+   }
+  }
+ },
+ "evt_classes": {
+  "7011": {
+   "class": "aspen",
+   "rule": "EVT_NAME ~ /Aspen/",
+   "proxy": null
+  },
+  "7012": {
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  "7019": {
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  "7046": {
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  "7049": {
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  "7050": {
+   "class": "lodgepole_pine",
+   "rule": "EVT_NAME ~ /Lodgepole/",
+   "proxy": null
+  },
+  "7051": {
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  "7052": {
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  "7055": {
+   "class": "spruce_fir",
+   "rule": "EVT_NAME ~ /Spruce-Fir|Engelmann|Subalpine Fir/",
+   "proxy": null
+  },
+  "7056": {
+   "class": "spruce_fir",
+   "rule": "EVT_NAME ~ /Spruce-Fir|Engelmann|Subalpine Fir/",
+   "proxy": null
+  },
+  "7057": {
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  "7061": {
+   "class": "aspen",
+   "rule": "EVT_NAME ~ /Aspen/",
+   "proxy": null
+  },
+  "7062": {
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  "7066": {
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush"
+  },
+  "7070": {
+   "class": "meadow",
+   "rule": "EVT_NAME ~ /\\b(Alpine|Subalpine)\\b/",
+   "proxy": "alpine / subalpine low shrubs read as tundra or meadow, not sagebrush"
+  },
+  "7072": {
+   "class": "sagebrush",
+   "rule": "EVT_NAME ~ /Sagebrush|Bitterbrush/",
+   "proxy": null
+  },
+  "7079": {
+   "class": "sagebrush",
+   "rule": "EVT_NAME ~ /Sagebrush|Bitterbrush/",
+   "proxy": null
+  },
+  "7080": {
+   "class": "sagebrush",
+   "rule": "EVT_NAME ~ /Sagebrush|Bitterbrush/",
+   "proxy": null
+  },
+  "7081": {
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush"
+  },
+  "7086": {
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush"
+  },
+  "7106": {
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush"
+  },
+  "7115": {
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  "7123": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "7124": {
+   "class": "sagebrush",
+   "rule": "EVT_NAME ~ /Sagebrush|Bitterbrush/",
+   "proxy": null
+  },
+  "7125": {
+   "class": "sagebrush",
+   "rule": "EVT_NAME ~ /Sagebrush|Bitterbrush/",
+   "proxy": null
+  },
+  "7126": {
+   "class": "sagebrush",
+   "rule": "EVT_NAME ~ /Sagebrush|Bitterbrush/",
+   "proxy": null
+  },
+  "7127": {
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush"
+  },
+  "7135": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "7139": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "7140": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "7143": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "7144": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "7145": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "7146": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "7153": {
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush"
+  },
+  "7166": {
+   "class": "spruce_fir",
+   "rule": "EVT_LF ~ /^Tree$/",
+   "proxy": "other conifer (Douglas-fir, whitebark / limber pine) drawn as spruce-fir"
+  },
+  "7167": {
+   "class": "lodgepole_pine",
+   "rule": "EVT_NAME ~ /Lodgepole/",
+   "proxy": null
+  },
+  "7169": {
+   "class": "meadow",
+   "rule": "EVT_NAME ~ /\\b(Alpine|Subalpine)\\b/",
+   "proxy": "alpine / subalpine low shrubs read as tundra or meadow, not sagebrush"
+  },
+  "7250": {
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush"
+  },
+  "7292": {
+   "class": "water",
+   "rule": "EVT_PHYS ~ /Open Water/",
+   "proxy": null
+  },
+  "7295": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Quarries/",
+   "proxy": null
+  },
+  "7296": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7297": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7298": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7299": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7735": {
+   "class": "snow",
+   "rule": "EVT_PHYS ~ /Snow-Ice/",
+   "proxy": null
+  },
+  "7900": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7901": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7902": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7903": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7904": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7920": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7921": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7922": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7923": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7924": {
+   "class": "fill_from_neighbours",
+   "rule": "EVT_PHYS ~ /^Developed/",
+   "proxy": null
+  },
+  "7963": {
+   "class": "meadow",
+   "rule": "EVT_PHYS ~ /Agricultur/",
+   "proxy": "cropland drawn as meadow"
+  },
+  "7964": {
+   "class": "meadow",
+   "rule": "EVT_PHYS ~ /Agricultur/",
+   "proxy": "cropland drawn as meadow"
+  },
+  "7965": {
+   "class": "meadow",
+   "rule": "EVT_PHYS ~ /Agricultur/",
+   "proxy": "cropland drawn as meadow"
+  },
+  "7966": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "7967": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "7968": {
+   "class": "meadow",
+   "rule": "EVT_PHYS ~ /Agricultur/",
+   "proxy": "cropland drawn as meadow"
+  },
+  "9003": {
+   "class": "willow_wetland",
+   "rule": "EVT_NAME ~ /Riparian Woodland/",
+   "proxy": "riparian woodland (cottonwood, blue spruce) has no class of its own"
+  },
+  "9004": {
+   "class": "bare_rock",
+   "rule": "EVT_PHYS ~ /Sparsely Vegetated|Barren/",
+   "proxy": null
+  },
+  "9005": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9006": {
+   "class": "bare_rock",
+   "rule": "EVT_PHYS ~ /Sparsely Vegetated|Barren/",
+   "proxy": null
+  },
+  "9008": {
+   "class": "bare_rock",
+   "rule": "EVT_PHYS ~ /Sparsely Vegetated|Barren/",
+   "proxy": null
+  },
+  "9009": {
+   "class": "bare_rock",
+   "rule": "EVT_PHYS ~ /Sparsely Vegetated|Barren/",
+   "proxy": null
+  },
+  "9011": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9012": {
+   "class": "willow_wetland",
+   "rule": "EVT_NAME ~ /Riparian Woodland/",
+   "proxy": "riparian woodland (cottonwood, blue spruce) has no class of its own"
+  },
+  "9016": {
+   "class": "bare_rock",
+   "rule": "EVT_PHYS ~ /Sparsely Vegetated|Barren/",
+   "proxy": null
+  },
+  "9017": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9018": {
+   "class": "bare_rock",
+   "rule": "EVT_PHYS ~ /Sparsely Vegetated|Barren/",
+   "proxy": null
+  },
+  "9019": {
+   "class": "willow_wetland",
+   "rule": "EVT_NAME ~ /Riparian Woodland/",
+   "proxy": "riparian woodland (cottonwood, blue spruce) has no class of its own"
+  },
+  "9021": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9022": {
+   "class": "willow_wetland",
+   "rule": "EVT_NAME ~ /Riparian Woodland/",
+   "proxy": "riparian woodland (cottonwood, blue spruce) has no class of its own"
+  },
+  "9307": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "9308": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "9309": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "9327": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9328": {
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush"
+  },
+  "9329": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9336": {
+   "class": "sagebrush",
+   "rule": "EVT_LF ~ /^Shrub$/",
+   "proxy": "other low-elevation shrubland drawn as sagebrush"
+  },
+  "9503": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9505": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9512": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9519": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9827": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  },
+  "9828": {
+   "class": "meadow",
+   "rule": "EVT_LF ~ /^Herb$/",
+   "proxy": null
+  },
+  "9829": {
+   "class": "willow_wetland",
+   "rule": "EVT_PHYS ~ /Riparian/",
+   "proxy": null
+  }
+ }
+}

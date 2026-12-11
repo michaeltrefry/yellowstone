@@ -165,6 +165,93 @@ class Placement(unittest.TestCase):
         self.assertTrue((role == npl.ROLE_SAPLING).any() and (role == npl.ROLE_FULL).any())
 
 
+class _Plane:
+    """Stands in for distant_mesh.Surface: z = 0.01 x + 2000 m, nan inside the square."""
+
+    def __init__(self, half_m):
+        self.half = half_m
+
+    def z_m(self, x, y):
+        x, y = np.asarray(x, np.float64), np.asarray(y, np.float64)
+        return np.where(np.maximum(np.abs(x), np.abs(y)) >= self.half, 0.01 * x + 2000.0, np.nan)
+
+
+def _pond(x, y):
+    """Lake share: a pond 40 m across, past the east edge."""
+    return ((np.abs(np.asarray(x) - 400.0) < 20.0) & (np.abs(np.asarray(y)) < 20.0)) * 1.0
+
+
+class PastTheEdge(unittest.TestCase):
+    """place_band (WILD-24) on a 1.2 km square of lodgepole, sagebrush and bare rock whose
+    middle 400 m is the playable map, with a 400 m band of trees thinning over its last 200 m."""
+
+    HALF_M = 200.0
+
+    @classmethod
+    def setUpClass(cls):
+        from unittest import mock
+        cls.inputs = npl.Inputs(*cls.classes_and_heights(), [], IDS, CELL_CM, (-60000.0, -60000.0))
+        cls.surface = _Plane(cls.HALF_M)
+        with mock.patch.object(npl, "BAND_M", 400.0), mock.patch.object(npl, "TREE_FADE_M", 200.0):
+            cls.result = npl.place_band(cls.surface, cls.HALF_M, _pond, inputs=cls.inputs)
+
+    @staticmethod
+    def classes_and_heights():
+        cls = np.full((N, N), IDS["lodgepole_pine"], np.uint8)
+        cls[:, N // 2:] = IDS["sagebrush"]
+        cls[N - 20:, :] = IDS["bare_rock"]
+        return cls, np.full((N, N), 2000.0)
+
+    def past(self, kind):
+        rec = self.result[kind].astype(np.float64)
+        return rec, np.maximum(np.abs(rec[:, 0]), np.abs(rec[:, 1])) / 100.0 - self.HALF_M
+
+    def test_records_carry_their_ground_height(self):
+        for kind, rec in self.result.items():
+            self.assertEqual(rec.shape[1], len(npl.BAND_FIELDS), kind)
+            if len(rec):
+                want = self.surface.z_m(rec[:, 0] / 100.0, rec[:, 1] / 100.0) * 100.0
+                np.testing.assert_allclose(rec[:, -1], want, atol=1.0)
+
+    def test_only_past_the_edge(self):
+        for kind in npl.KINDS:
+            _, d = self.past(kind)
+            self.assertTrue((d >= 0).all(), kind)
+
+    def test_trees_thin_out_over_the_end_of_the_band(self):
+        rec, d = self.past("lodgepole_pine")
+        full = rec[:, npl.FIELDS.index("role")] == npl.ROLE_FULL
+        self.assertGreater(int((full & (d < 100)).sum()), 300)
+        self.assertLess(int((full & (d > 380)).sum()), int((full & (d < 20)).sum()) * 0.25)
+
+    def test_what_cannot_be_seen_from_inside_is_left_out(self):
+        rec, d = self.past("lodgepole_pine")
+        sapling = rec[:, npl.FIELDS.index("role")] == npl.ROLE_SAPLING
+        self.assertTrue((d[sapling] < npl.SAPLING_REACH_M).all())
+        for kind, reach in npl.BAND_REACH_M.items():
+            _, d = self.past(kind)
+            self.assertTrue((d < reach).all(), kind)
+        _, d = self.past("boulders")
+        self.assertGreater(len(d), 0)
+
+    def test_nothing_on_water(self):
+        for kind in npl.KINDS:
+            rec, _ = self.past(kind)
+            self.assertFalse((_pond(rec[:, 0] / 100.0, rec[:, 1] / 100.0) > npl.BAND_WATER_MAX).any(), kind)
+
+    def test_band_agrees_with_the_land_cover_and_the_distant_material(self):
+        import prepare_landcover
+        from unittest import mock
+        self.assertEqual(npl.BAND_M, prepare_landcover.BAND_M)
+        tools = os.path.dirname(os.path.abspath(__file__))
+        unreal = mock.MagicMock()
+        unreal.Paths.convert_relative_path_to_full.return_value = os.path.dirname(tools)
+        with mock.patch.dict(sys.modules, {"unreal": unreal}):
+            import build_distant
+        self.assertEqual(build_distant.PARAMS["TreeBandM"], npl.BAND_M)
+        self.assertEqual(build_distant.PARAMS["TreeFadeM"], npl.TREE_FADE_M)
+
+
 @unittest.skipUnless((npl.GEN / "teton_terrain.json").exists(), "no SourceData/generated")
 class RealInputs(unittest.TestCase):
     """Inputs.load on the committed SourceData/generated: heights and classes line up with

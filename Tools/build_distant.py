@@ -10,7 +10,9 @@ What it makes:
   the layer weights the mesh carries in UV channels 1-3 (averages of the terrain material's
   own rules, see distant_mesh.py and UWildernessBuildLibrary::BuildDistantTerrainMesh). It
   adds what the playable map's trees and lakes look like from afar: a dark canopy over the
-  forest share, in patches, and still dark water where the lake share says so. Within
+  forest share, in patches (past the band of real trees beyond the edge only, WILD-24: it
+  fades in where they thin out, TreeBandM and TreeFadeM), and still dark water where the
+  lake share says so. Within
   NEAR_BAND_M of the camera a second node draws the terrain material's own textured ground
   (build_ground.GROUND_HLSL, with the mesh's weights instead of the class map) and fades it
   into the plain colours, so the ground past the wall continues the ground before it.
@@ -19,6 +21,9 @@ What it makes:
   it stays out of git). Without them the band is plain colour.
 - /Game/Terrain/SM_DistantTerrain: the mesh (Nanite, no collision; built in C++ by
   UWildernessBuildLibrary::BuildDistantTerrainMesh), rebuilt in place if it exists.
+- /Game/Terrain/DA_EdgeCover: the ground past the edge that UWildernessEdgeCover grows
+  grass, wildflowers and sagebrush on at run time (WILD-24; from Saved/Distant/edge_cover.bin,
+  also written by distant_mesh.py; built in C++ by UWildernessBuildLibrary::BuildEdgeCoverData).
 - DistantTerrain: a static mesh actor showing it (folder Distant, tag WildernessDistant),
   always loaded, out of ray tracing, the distance fields and Lumen's scene.
 - The height fog: applied out to FOG_CUTOFF_M only, at most FOG_MAX_OPACITY (see there).
@@ -43,6 +48,8 @@ MATERIAL_NAME = "M_DistantTerrain"
 INSTANCE_NAME = "MI_DistantTerrain"
 MESH_PATH = "/Game/Terrain/SM_DistantTerrain"
 MESH_FILE = os.path.join(PROJECT, "Saved", "Distant", "distant_mesh.bin")
+EDGE_COVER_PATH = "/Game/Terrain/DA_EdgeCover"
+EDGE_COVER_FILE = os.path.join(PROJECT, "Saved", "Distant", "edge_cover.bin")
 TAG = "WildernessDistant"
 EDGE_TAG = "WildernessMapEdge"
 FOLDER = "Distant"
@@ -77,6 +84,10 @@ PARAMS = {
     # Lakes: dark, smooth water.
     "WaterColourR": 0.012, "WaterColourG": 0.022, "WaterColourB": 0.030,
     "WaterRoughness": 0.06,
+    # The trees past the edge (WILD-24): real trees stand out to TreeBandM past it and thin
+    # out over its last TreeFadeM, where the canopy colour fades in (nature_placement.BAND_M
+    # and TREE_FADE_M; Tools/test_nature_placement.py checks they agree).
+    "TreeBandM": 2540.0, "TreeFadeM": 800.0,
     # Noise finer than a pixel shimmers: the 40 m noise fades out over this view distance (m).
     "MidFadeStartM": 6000.0, "MidFadeEndM": 15000.0,
 }
@@ -117,10 +128,15 @@ float3 dirtC = lerp(soilCol, duffCol, forest);
 float3 col = grassC * w.x + dirtC * w.y + rockCol * w.z + snowCol * w.w;
 float rough = 0.95 * (w.x + w.y) + 0.85 * w.z + 0.55 * w.w;
 col *= lerp(0.80, 1.15, macro) * lerp(0.90, 1.08, mid);
-// The trees: a canopy over the forest share, in stands a few hundred metres across.
+// The trees: a canopy over the forest share, in stands a few hundred metres across. The
+// share is already an average over the vertex's ground (WILD-24: from the land cover), so the
+// canopy covers about that share of it: a hillside two-thirds forest is two-thirds dark.
 float stands = f.fbm(P.xy / 350.0, 3);
-float canopy = saturate((forest - 0.5 - (stands - 0.5) * 0.8) * 3.0 + 0.5) * (1.0 - w.z) * (1.0 - w.w);
+float canopy = saturate(forest + (stands - 0.5) * 0.8) * (1.0 - w.z) * (1.0 - w.w);
 canopy *= saturate(forest * 4.0);
+// Not where real trees stand past the edge: the canopy fades in as they thin out.
+float pastEdge = max(abs(P.x), abs(P.y)) - EdgeHalf;
+canopy *= saturate((pastEdge - (TreeBand - TreeFade)) / max(TreeFade, 1.0));
 float3 canopyCol = float3(CanopyR, CanopyG, CanopyB) * lerp(0.75, 1.2, macro);
 col = lerp(col, canopyCol, canopy * CanopyAmount);
 rough = lerp(rough, 0.9, canopy);
@@ -214,7 +230,8 @@ def build_material(meta):
     names = {"CanopyR": "CanopyColourR", "CanopyG": "CanopyColourG", "CanopyB": "CanopyColourB",
              "CanopyAmount": "CanopyAmount", "RockTone": "RockTone", "WaterR": "WaterColourR",
              "WaterG": "WaterColourG", "WaterB": "WaterColourB", "WaterRough": "WaterRoughness",
-             "MidFadeStart": "MidFadeStartM", "MidFadeEnd": "MidFadeEndM"}
+             "MidFadeStart": "MidFadeStartM", "MidFadeEnd": "MidFadeEndM",
+             "TreeBand": "TreeBandM", "TreeFade": "TreeFadeM"}
     y = 800
     for pin, param in names.items():
         sources[pin] = sp(mat, param, PARAMS[param], -2200, y)
@@ -379,6 +396,12 @@ def build(meta):
     if mesh is None:
         raise RuntimeError("could not build the distant terrain mesh (see LogWildernessBuild)")
     eal.save_loaded_asset(mesh)
+    if not os.path.isfile(EDGE_COVER_FILE):
+        raise RuntimeError(f"{EDGE_COVER_FILE} is missing; run Tools/distant_mesh.py first")
+    cover = unreal.WildernessBuildLibrary.build_edge_cover_data(EDGE_COVER_FILE, EDGE_COVER_PATH)
+    if cover is None:
+        raise RuntimeError("could not build the edge cover data (see LogWildernessBuild)")
+    eal.save_loaded_asset(cover)
     place_terrain(mesh, actor_sub)
     walls = place_walls(meta, actor_sub)
     set_fog(actor_sub)

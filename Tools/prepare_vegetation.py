@@ -97,6 +97,8 @@ CLASS_RULES = [
     # The game has no roads or buildings: developed and urban cells (all of their
     # EVT_PHYS values start "Developed") get the land around them instead.
     (FILL, "EVT_PHYS", r"^Developed", None),
+    # Likewise quarries and gravel pits (none on the playable map; some around it, WILD-24).
+    (FILL, "EVT_PHYS", r"^Quarries", None),
     ("water", "EVT_PHYS", r"Open Water", None),
     ("snow", "EVT_PHYS", r"Snow-Ice", None),
     ("bare_rock", "EVT_PHYS", r"Sparsely Vegetated|Barren", None),
@@ -270,8 +272,9 @@ def get_table():
         return {int(row["VALUE"]): row for row in csv.DictReader(fh)}
 
 
-def load_raster(path, box, shape):
-    """Read the GeoTIFF; fail unless it is exactly the EPSG:5070 cells we asked for."""
+def load_raster(path, box, shape, cell_m=SRC_CELL_M):
+    """Read the GeoTIFF; fail unless it is exactly the EPSG:5070 cells we asked for (cell_m
+    square cells; prepare_landcover.py reads a 90 m clip with it)."""
     img = Image.open(path)
     tags = img.tag_v2
     scale = tags.get(33550)  # ModelPixelScaleTag
@@ -296,8 +299,8 @@ def load_raster(path, box, shape):
     xmin, _, _, ymax = box
     if crs != 5070:
         raise RuntimeError(f"{bad} (ProjectedCSTypeGeoKey is {crs}, expected 5070)")
-    if abs(scale[0] - SRC_CELL_M) > 1e-6 or abs(scale[1] - SRC_CELL_M) > 1e-6:
-        raise RuntimeError(f"{bad} (cells are {scale[0]} x {scale[1]} m, expected {SRC_CELL_M})")
+    if abs(scale[0] - cell_m) > 1e-6 or abs(scale[1] - cell_m) > 1e-6:
+        raise RuntimeError(f"{bad} (cells are {scale[0]} x {scale[1]} m, expected {cell_m})")
     if abs(x0 - xmin) > 0.01 or abs(y0 - ymax) > 0.01:
         raise RuntimeError(f"{bad} (top-left corner ({x0}, {y0}), requested ({xmin}, {ymax}))")
     if data.shape != shape:

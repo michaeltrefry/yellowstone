@@ -235,6 +235,51 @@ class GatherBillboards(unittest.TestCase):
         self.assertAlmostEqual(fs, 1.8)
 
 
+class GatherPastTheEdge(unittest.TestCase):
+    """gather(band=True) (WILD-24): each record's own ground height, and only the groups that
+    can be seen from inside the map."""
+
+    def gathered(self, d_m, impostor=True, collision=True, top_slot=2):
+        near = types.SimpleNamespace(path="/near", height=1500.0)
+        far = types.SimpleNamespace(path="/far", height=1500.0, top_slot=top_slot)
+        imps = {"/near": types.SimpleNamespace(path="/imp")} if impostor else {}
+        meshes = types.SimpleNamespace(kinds={"lodgepole_pine": ([near], [], [far])}, impostors=imps,
+                                       table={"lodgepole_pine": {"collision": collision}}, collider=None)
+        x = bn.EDGE_HALF_CM + d_m * 100.0
+        # x, y, quaternion, scale, sink, variant, role (0: full size), ground z (cm)
+        placement = {"lodgepole_pine": [x, 2000.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.5, 0.0, 12345.0]}
+        with mock.patch.object(bn, "transform", side_effect=lambda loc, q, s3: loc), \
+                mock.patch.object(bn, "collider", side_effect=AssertionError("no colliders past the edge")):
+            cells, counts, ground_at = bn.gather(placement, meshes, None, band=True)
+        self.assertEqual(counts, {"lodgepole_pine": 1})
+        self.assertEqual(ground_at, {})
+        return cells
+
+    def test_near_the_edge_the_tree_draws_close_up_on_its_own_ground(self):
+        (groups,) = self.gathered(10.0).values()
+        self.assertEqual(set(groups), {("near", "/near"), ("cards", "/far"), ("impostor", "/imp")})
+        self.assertEqual(groups[("near", "/near")][0][2], 12345.0)
+
+    def test_further_out_only_what_draws_from_afar(self):
+        (groups,) = self.gathered(500.0).values()
+        self.assertEqual(set(groups), {("impostor", "/imp")})
+        (groups,) = self.gathered(100.0, impostor=False).values()
+        self.assertEqual(set(groups), {("band", "/far"), ("far", "/far")})
+
+    def test_cells_continue_the_map_grid(self):
+        (cell,) = self.gathered(500.0)
+        self.assertEqual(cell[1], 16)   # the first column past the east edge of a 16-cell map
+
+    def test_band_sees(self):
+        settings = bn.KIND_SETTINGS["lodgepole_pine"]
+        self.assertFalse(bn.band_sees("collider", settings, 0.0))
+        self.assertTrue(bn.band_sees("near", settings, bn.NEAR_END_M - 1))
+        self.assertFalse(bn.band_sees("near", settings, bn.NEAR_END_M + 1))
+        self.assertTrue(bn.band_sees("near", settings, 5000.0, has_far=False))
+        self.assertFalse(bn.band_sees("sapling", settings, bn.SAPLING_END_M + 1))
+        self.assertTrue(bn.band_sees("near", bn.KIND_SETTINGS["boulders"], 250.0))
+
+
 class FindImpostors(unittest.TestCase):
     """find_impostors uses an impostor only when bake_impostors says it can be drawn."""
 

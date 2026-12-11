@@ -15,6 +15,7 @@ class UHLODLayer;
 class UMaterialExpression;
 class UMaterialInterface;
 class UStaticMesh;
+class UWildernessEdgeCoverData;
 
 /**
  * Editor-only world-building operations the Python build scripts call
@@ -153,6 +154,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
 	static UStaticMesh* BuildDistantTerrainMesh(const FString& MeshFile, const FString& PackageName,
 		UMaterialInterface* Material);
+
+	/**
+	 * Build the data asset PackageName (e.g. /Game/Terrain/DA_EdgeCover) that UWildernessEdgeCover grows the
+	 * grass past the map's edge from, from File, a WEC1 file written by Tools/distant_mesh.py (see
+	 * write_edge_cover there). An existing asset of that name is refilled in place. Null on an error.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static UWildernessEdgeCoverData* BuildEdgeCoverData(const FString& File, const FString& PackageName);
 
 	/**
 	 * Spawn a blocking volume (an invisible wall: blocks pawns, not the camera's visibility traces) whose box

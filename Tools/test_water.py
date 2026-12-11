@@ -29,7 +29,7 @@ def spawn(cls, loc, rot=(0, 0, 0)):
 
 
 def terrain_material():
-    """MI_TetonTerrain (made by build_ground.py, not committed) when this checkout has it,
+    """MI_TetonTerrain (made by build_ground.py, committed with the map) when this checkout has it,
     else the committed M_TetonTerrain with its plain defaults."""
     for path in ("/Game/Terrain/MI_TetonTerrain", "/Game/Terrain/M_TetonTerrain"):
         if unreal.EditorAssetLibrary.does_asset_exist(path):

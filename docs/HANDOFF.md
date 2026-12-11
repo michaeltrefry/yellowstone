@@ -1,4 +1,4 @@
-# Handoff — 2026-12-09
+# Handoff — 2026-12-10
 
 Started on a Windows box (UE 5.8.4, RTX GPU). Work now continues on the user's
 Mac (Apple M5 Max), their primary machine: it builds and runs there on Metal SM6
@@ -71,19 +71,32 @@ input assets.
   - F toggles autofocus (a line trace with eased focus).
 - Shutter: left click or Enter. Photos are PNGs saved to `~/Pictures/Wilderness`
   (on Windows, `%USERPROFILE%\Pictures\Wilderness`).
+- Map (**M**, or the gamepad's View / Back button): a full-screen map that pauses the game;
+  choose a point to go there, behind a short fade to black (see *In-game map*).
 - Safety nets:
   - The player is held in place until ground exists under the spawn point.
-  - Falling below Z −500 m re-settles you on the ground.
+  - Falling below Z −500 m re-settles you on the ground (or, over a lake, at its surface).
 
 **Test and automation command-line flags** (for `-game` runs):
 
 | Flag | Effect |
 | --- | --- |
-| `-AutoPhoto -AutoPhotoDelay=N` | Take one photo after N s (default 12), quit at N+4. The log line `Wilderness photo: <path> at <loc> facing <rot>, FOV, <movement mode>` says where it went. |
-| `-MeasureFps=S` (with `-AutoPhoto`) | After the delay, measure the frame rate for S seconds, log `Wilderness fps: average A, 1% low L, worst frame W ms, ...`, then take the photo. |
+| `-AutoPhoto -AutoPhotoDelay=N` | Take one photo after N s (default 12), quit at N+4. The log line `Wilderness photo: <path> at <loc> facing <rot>, FOV, <movement mode>` says where it went. The seconds keep counting while the map pauses the game; a photo taken with the map open shows the map (with the UI) and its log line ends `map open, game paused, game time T s`. |
+| `-MeasureFps=S` (with `-AutoPhoto`) | After the delay, measure the frame rate for S seconds, log `Wilderness fps: average A, 1% low L, worst frame W ms, ...`, then take the photo. Counts unpaused seconds like `-AutoPhoto`, so with the map open (`-MapOpen`) it measures the map's frames, not the world's. |
 | `-ViewFrom=X,Y,Z,Pitch,Yaw` | Start at that world point (cm), hovering. |
 | `-ViewDrop` | With `-ViewFrom`: fall from there instead, for example into a lake to check swimming. |
 | `-ViewWalk=S` | With `-ViewDrop`: once on the ground, walk forward for S seconds (for photos taken while or after the camera moves). |
+| `-MapOpen=S` | Open the map S game seconds after start (with `-AutoPhoto` at a later delay, the photo shows it). |
+| `-MapTeleport=X,Y` | At `-MapTeleportAt=S` (default 8) open the map, put its cursor on world X, Y (cm) and confirm: the same code as a click. Logs `Wilderness: teleport ...` (where it landed and why: at the point, moved N m, or the fallback), the fade's `Wilderness: teleport fade: ...` lines (see *In-game map*) and, once settled and faded in (3 s or more later), `Wilderness: teleport result ...` with the distance from the chosen point, standing (floor slope) or swimming, and whether the capsule overlaps anything. Anything but two numbers (`12x,450000`, `1,,2`, an empty `-MapTeleport=`) logs an error and does not teleport. |
+| `-MapTeleport=X,Y;X,Y;...` | Several teleports in one run (quote the argument for the shell): each one second after the previous one's result, then the game quits 2 s after the last result. Logs `Wilderness: scripted teleport N of M ...` before each. |
+| `-MapTeleportGap=S` | With several points: confirm each S game seconds after the previous confirm instead, for example during the previous teleport's fade or hold. |
+| `-TeleportPhotos` | Take a photo when each teleport's fade-in ends, and on the first teleport also half-way through the fade-out and the fade-in. Combine with `-AutoPhoto -AutoPhotoDelay=900` so mouse movement over the window cannot turn the camera (the chain quits first). |
+| `-TeleportNotLoaded` | While a teleport fades, the streaming queries report "not loaded", so the hold runs into its timeout (`-SpawnWaitTimeout=s`, default 30). |
+| `-TeleportFadeRadius=cm` | The radius the fade waits for after the player is set down (default 30000, 300 m; at or below the hold's 5000 the extra wait is off). |
+| `-MapInputTest=mouse`, `=gamepad`, `=fade` or `=cancel` | With `-MapTeleport`: reach the point through simulated input instead (`mouse`, `gamepad`), check that input does nothing during the teleport fade (`fade`) or that closing the map reopened during the fade-out cancels the teleport (`cancel`); see *In-game map*. Uses only the first point (more log an error and are dropped). Logs `Wilderness map input test (...): PASS/FAIL ...` per step and `N passed, M failed`. `fade` and `cancel` quit when done; run them without `-AutoPhoto`, which blocks move and look input. |
+| `-TeleportTraceMiss` | Treat every teleport's ground sweep as a miss, to test the fallback. |
+
+The map's test flags (`-MapOpen`, `-MapTeleport`, `-MapTeleportGap`, `-MapInputTest`, `-TeleportTraceMiss`, `-TeleportPhotos`, `-TeleportNotLoaded`, `-TeleportFadeRadius`) are compiled out of shipping builds.
 
 Useful views:
 
@@ -123,6 +136,7 @@ Useful views:
 | `Tools/prepare_landcover.py` | The land cover around the map (WILD-24): LANDFIRE 2025 EVT at 90 m (`SourceData/raw/distant/LF2025_EVT_90m_*.tif`, git-ignored) → `SourceData/generated/teton_distant_landcover*` (the nine classes at 100 m out to 99.6 km, and at 10 m over the map and 2.54 km around it). About 10 s. Tests: `Tools/.venv/bin/python -I Tools/test_prepare_landcover.py`. |
 | `Tools/distant_mesh.py` + `distant_grids.py` | The distant terrain mesh (plain Python, numpy + Pillow only, about 12 s; `distant_grids.py` reads the height and land cover grids without `prepare_distant.py`'s heavier imports) → `Saved/Distant/distant_mesh.bin`, and the ground cover past the edge → `Saved/Distant/edge_cover.bin`. Tests: `Tools/.venv/bin/python -I Tools/test_distant_mesh.py` (about 10 s). |
 | `Tools/build_distant.py` + `build_distant.sh` | `M_DistantTerrain`, `MI_DistantTerrain`, `SM_DistantTerrain` (built in C++ by `UWildernessBuildLibrary::BuildDistantTerrainMesh`), `DA_EdgeCover` (`BuildEdgeCoverData`), the `DistantTerrain` actor, the four `MapEdge_*` walls and the height fog's cutoff (called by `build_tetons.py`; the .sh runs `distant_mesh.py` and updates a saved map, about 1 min). |
+| `Tools/make_map_image.py` + `import_map.py` / `import_map.sh` | The in-game map (WILD-19): the picture and data from `SourceData/generated` → `teton_map.png` / `.json` (plain Python, about 2 s), then imported as `/Game/Terrain/T_TetonMap` and `DA_TetonMap` (editor; `import_map.sh` takes about 20 s in all). `Tools/import_map.sh` runs both. Tests: `python3 Tools/test_make_map_image.py`. See *In-game map*. |
 | `Tools/install_hooks.sh` | One-time setup, `sh Tools/install_hooks.sh`: installs a pre-commit hook that runs `check_fab.py --staged`. |
 | `Tools/probe_tetons.py` | Read-only height probe of the saved map. |
 | `Tools/test_views.py` + `view_check.sh` | The five fixed test views (Jenny Lake shore, sagebrush flats, forest edge, alpine lake, Grand Teton slope) and the check that photographs each and logs its frame rate, rendered off-screen at exactly 1920x1080 with vsync off (`Tools/view_check.sh [view]`, about 4 min). Report and per-view game logs in `Saved/ViewCheck/`. "1% low" is the frame rate at the 99th-percentile frame time. `EXTRA_CMDS='cvar value,...'` appends console commands to the run, to A/B a setting without editing config (`WARMUP` / `MEASURE` set the seconds). |
@@ -406,8 +420,8 @@ own packages and leave these out.
 reports every cell within 50 m of the spawn point loaded and activated
 (`AWildernessCharacter::IsWorldLoadedAround`, a `UWorldPartitionSubsystem::IsStreamingCompleted`
 query), then set on the ground; a `-ViewFrom` view waits the same way before it flies or
-drops. Both log `Wilderness: spawn ...` and `Wilderness: view ... ground hit Z=...`
-(`LogTemp`, Display). The check runs every 0.1 s. After 30 s (`-SpawnWaitTimeout=s`) it logs
+drops. They log `Wilderness: spawn ...`, then `Wilderness: held at Z=... ground hit Z=...` (also
+after a map teleport) or `Wilderness: view ... ground hit Z=...` (`LogTemp`, Display). The check runs every 0.1 s. After 30 s (`-SpawnWaitTimeout=s`) it logs
 a warning, `... were not all activated after ...; falling back to the ground trace alone`,
 and sets the player on whatever ground the trace finds. To test that, give a radius past the
 loading range, which never completes: `-SpawnWaitTimeout=2 -SpawnStreamingRadius=10000000`. The collision guard (`UWildernessNatureCollision`) runs at each
@@ -965,6 +979,327 @@ generated `Content/Terrain` assets: not committed yet. The trees past the edge s
 mesh: after `build_distant.sh` changes it, run `build_nature.sh` and `build_hlods.sh` too. `wild.DistantTerrain 0` (console,
 not in shipping builds) hides the distant terrain for A/B runs.
 
+## In-game map (WILD-19)
+
+**Using it.** **M** (or the gamepad's View / Back button, `Gamepad_Special_Left`) opens a
+full-screen map of the 20.32 km square and pauses the game. It shows the shaded relief, the
+lakes, the landmarks of `teton_terrain.json` and an orange arrow at the player pointing the way
+they face (yaw 0 is east, right on the map). Move the cursor with the mouse or the gamepad's
+left stick (see *Cursor* below); a left click, Enter or the gamepad's A button (bottom face)
+takes you there, facing as before. M, Escape, View or B (right face) close the map. While the map is open it has the
+input focus (`FInputModeUIOnly`), so the game's own A (jump) and stick bindings do nothing; if
+something else takes the focus (switching apps, for example), the map takes it back on its next
+tick, so M / Escape / View / B still work.
+
+**Cursor.** It starts on the player. The left stick moves it at a speed per real second
+(`SWildernessMap::StickCursorSpeed`), so the frame rate does not change how far it goes: nothing
+inside the 0.2 dead zone, then rising with the square of the tilt past it, up to 0.4 picture
+widths (8.1 km) a second at full tilt. It stops when the stick reads 0 again. The mouse moves it
+only when the pointer really moves (a cursor delta that is not zero): Slate also sends mouse moves
+while the pointer rests over the window, every frame or two. Until WILD-20 the map followed those
+too, so with the pointer resting on the picture the stick could not move the cursor (see *Traps*).
+
+**Keys after the map closes** (`FWildernessMapInputGuard`, a Slate input pre-processor
+registered while the map is open and until it is no longer needed). The key or button that closed
+the map, and any other key pressed on the map and still held, are ignored until released: OS key
+repeats of a held M or View would otherwise reopen the map, a held gamepad A would jump, a held
+Enter would take a photo. The key that closed the map is also ignored if pressed again within
+0.3 s (`RepressSeconds`), so the second click of a double-click on the map does not take a photo.
+The confirm still happens on the press (mouse down, key down), not the release. Ignored presses
+are logged as `Wilderness map: ignored <key> ...`. Closing also happens when the character ends
+play or is unpossessed (`EndPlay`, `UnPossessed`), which unpauses the game and gives the input
+back to it.
+
+**Where you land** (`AWildernessCharacter::TravelTo`, `FindLanding`, `EvaluateLanding`; also used
+at spawn and after a fall out of the world, through `SettleOnGround`):
+
+1. The point is clamped to 1 m inside the landscape. The player's capsule is swept down the whole
+   column on the Pawn channel (what blocks the player: the terrain and the trunk and rock
+   colliders; not the Water-plugin lakes' collision, which a WorldStatic query hits at the water
+   surface). The sweep ignores the nature cells (actors with `UWildernessNatureCollision`): a trunk
+   collider is 4 m tall, and stopping on it put the player in the canopy. A sweep rather than a
+   line trace, so on a slope the capsule's lower hemisphere stops where it touches the ground
+   instead of starting inside it.
+2. The spot is good if the surface the capsule touches is walkable for the movement component
+   (`IsWalkable`, 50° here) and the capsule there overlaps nothing that blocks it (a trunk, a
+   rock). Then the player stands 5 cm above the contact (`LandingClearance`), walking.
+3. Inside a lake outline (`AWildernessLake`) the movement component's own rule decides: standing
+   there, is `SwimImmersion` (55%) of the capsule under water? If so the player swims, floating
+   where buoyancy holds them (eyes 20 cm above the water), but never lower than standing on the
+   bed: in water from about 1.0 to 1.5 m deep they rest on the bed, swimming. Shallower, they
+   stand on the bed, wading. A swimming spot does not need walkable ground.
+4. If the spot is not good, rings around it are searched, nearest first (every 1 m out to 20 m,
+   then every 2.5 m out to 100 m, `LandingSearchRadius`), and the gentlest good spot on the first
+   ring that has one is taken. If there is none within 100 m, the player is put down at the
+   chosen point anyway, at the swept height (so not inside the ground), falling if it is not
+   walkable. The log line says which: `landing at the chosen point`, `moved N m ... (there: slope
+   65 deg, not walkable)` or `blocked by Nature_11_09`, or `fallback: ...`. On the Grand Teton
+   the search checked up to 1445 spots in 3 ms.
+5. If the nature cells within 50 m of the landing (tree and rock colliders) have not streamed in
+   yet, the player stays there without gravity until they have, with the spawn's own wait and its
+   30 s timeout, then `SettleOnGround` looks for the landing again (now with the colliders) and
+   sets them down. In the test runs this took 0.5–0.6 s (WILD-19) and 0.02–0.84 s over ten 13–17 km
+   teleports (WILD-20). The screen is black meanwhile (see *Teleport fade*).
+6. If the sweep finds nothing (ground not loaded), the player waits without gravity 1 m above the
+   highest ground of that 160 m map cell (`DA_TetonMap`'s height grid, the highest heightmap
+   sample in each 64 × 64 quad block), never inside the terrain; the streaming wait asks about the
+   cells around that highest ground, not around the hold point above it; and `SettleOnGround` sets
+   them down once the sweep finds ground. On the Tetons map the terrain is always loaded (see
+   *Streaming and HLODs*), so this only happens with `-TeleportTraceMiss`.
+
+**The picture.** `Tools/make_map_image.py` makes it from the project's own public-domain data
+only (`teton_height.r16` and the lake outlines in `teton_terrain.json`): an elevation tint times
+a hillshade (sun from the north-west, relief exaggerated 1.5 times), lakes filled from their
+outlines, 2048 × 2048, row 0 north. `teton_map.json` beside it holds the picture's world corner
+and size, the labels and the height grid. `Tools/import_map.py` imports the picture as
+`T_TetonMap` (UI texture group, mipmaps) and writes `DA_TetonMap`
+(`UWildernessMapData`, `Source/Wilderness/WildernessMapData.h`), which the game loads by path.
+Both are in `/Game/Terrain`, which packaged builds always cook. To change the look, edit the
+constants at the top of `make_map_image.py` and run `Tools/import_map.sh`. The repo is public,
+so `import_map.py` imports the picture with the classic `TextureFactory`: an Interchange import
+(the editor's default) stores the absolute source path, `/Users/<name>/...`, in the asset's
+import data. The script replaces a `T_TetonMap` with Interchange import data, and fails if either
+saved `.uasset` contains the project's absolute path or a `users/` folder, if the editor did not
+actually import the picture (it can leave the old texture in place), or if the import data's MD5
+is not the PNG's. Check by hand with `strings Content/Terrain/T_TetonMap.uasset | grep -i users`
+(no output).
+
+**Code.** `SWildernessMap` (Slate, `Source/Wilderness/SWildernessMap.*`) draws the map and
+handles its keys, mouse and stick; `FWildernessMapInputGuard` (same files) keeps the closing key
+from reaching the game; `AWildernessCharacter` opens and closes it (`OpenMap`, `CloseMap`),
+pauses the game and teleports (`TeleportFromMap`, `TravelTo`, `FindLanding`). The character holds
+`DA_TetonMap` in a `UPROPERTY`; the widget keeps only a weak pointer to it. The character ticks
+while paused (`bTickEvenWhenPaused`), but only for the `-AutoPhoto` / `-MeasureFps` timing, the
+shutter and unregistering the input guard.
+
+**Tests.** Logs and photos of the runs below are in `Saved/WILD-19/` (git-ignored).
+
+- Map photo: `... /Game/Maps/Tetons -game -RenderOffscreen -ResX=1920 -ResY=1080 -MapOpen=12
+  -AutoPhoto -AutoPhotoDelay=16 "-ExecCmds=r.SetRes 1920x1080w"`. The photo is the map, and its
+  log line's game time is still the opening time 4 s later (paused). At the quit the log shows
+  `Wilderness map: closed (end play: EEndPlayReason::Quit)`.
+- Teleport: `... -MapTeleport=X,Y -AutoPhoto -AutoPhotoDelay=16` (off-screen as above). Points
+  used for WILD-19, with the result 3 s after landing (every capsule clear of the ground, trees
+  and rocks):
+
+  | Point | X, Y (cm) | Landing | Result |
+  |---|---|---|---|
+  | Flat, 1.3 km from the start | 200000, 450000 | at the point, slope 2° | standing, 0.00 m off |
+  | 36° slope, 2.4 km | -150000, 450000 | at the point, slope 36°; held 0.5 s for the cells | standing, 0.00 m off |
+  | Flat, 7.2 km east | 800000, 400000 | at the point; held 0.5 s for the cells | standing, 0.00 m off |
+  | Jenny Lake, 36 m deep | 0, 420000 | at the point | swimming at the surface, eyes 20 cm above it |
+  | 32° slope, 4.3 km, `-TeleportTraceMiss` | -300000, 700000 | held at the cell's highest ground + 1.9 m, set down after 0.3 s | standing, 0.00 m off |
+  | Jenny Lake shore shelf, 1.08 m deep | 61500, 493000 | at the point: swimming, resting on the bed, capsule bottom 5 cm above it (the old placement put it 34 cm into the bed) | swimming, drifted 1.02 m down the 7° bed, bottom 2 cm above it, eyes 26 cm above the water |
+  | Lodgepole pine trunk (from `placement.bin`) | 136846, 445088 | blocked by the trunk, moved 1.0 m | standing beside the tree, 1.00 m off |
+  | Grand Teton face, 65°, 770 m from the summit | -562750, 580750 | not walkable; moved 27.5 m to a 35° spot (1445 spots checked, 3 ms) | standing on 35°, 27.50 m off |
+  | Grand Teton face, 69°, 13 m from the summit | -579750, 655750 | not walkable; moved 12.0 m to a 50° spot (497 checked, 1 ms) | standing on 50°, 12.00 m off |
+  | Grand Teton, 45° | -577250, 655750 | at the point, slope 45° | standing on 45°, 0.00 m off |
+
+  `-MapTeleport=12x,450000` logs `-MapTeleport=12x,450000: 12x,450000 is not two numbers X,Y (world
+  cm); no teleport` (and `-MapTeleport=1,2;3` names `3`).
+- Input, simulated: `-MapTeleport=X,Y -MapInputTest=mouse` (M open; M held with repeats closes
+  the map and it stays closed; M open; all focus cleared, the map takes it back; Escape close; M
+  open; a double-click on the point teleports there and its second click is ignored, no photo) or
+  `=gamepad` (the same with View, View held, View, B; then the left stick: at tilt 0.6 for 1 s it
+  must move the cursor its speed times the real time taken, within 15%; it steers the cursor to
+  within 1.5 m of the point while the test sends Slate's mouse moves for a pointer resting on the
+  map where it opened; released, the cursor must not move; pushed and then the focus cleared before its release, the cursor must not move either; A held with repeats: no jump). `=fade` and `=cancel` are described under *Teleport fade*.
+  `WildernessRunMapInputTest` (`Source/Wilderness/WildernessMapInputTest.*`)
+  sends the events into `FSlateApplication::Process*Event`, the same entry point as the
+  platform's real input, so they go through the input guard, the viewport, the Enhanced Input
+  mapping and the map widget. Both passed (10/10, and 14/14 for the gamepad since the WILD-20 review fixes). The steering asks for
+  the tilt whose speed (`StickCursorSpeed`) would cover the distance left in 0.25 s, so it closes
+  in without overshooting at any frame rate (the WILD-19 version's lowest tilt, 0.45, moved the
+  cursor 13 m a frame at 60 fps against the 1.5 m tolerance). During the stick steps the map
+  ignores mouse moves with a non-zero delta (`SetIgnorePointerMotion`, not in shipping builds), so
+  someone using the Mac's mouse cannot move the cursor; an input pre-processor did not do it (in
+  off-screen runs it saw none of the pointer's moves that reached the map). Not tested: a real
+  mouse, keyboard and gamepad by hand, a real app switch (the test clears the focus instead), and
+  the gamepad's own analog dead zones and button mapping on macOS.
+- `-MapOpen=8 -MeasureFps=3 -AutoPhoto -AutoPhotoDelay=10` measures 3 s of the open map's
+  frames (before this fix the measurement's world timer never fired while paused).
+
+**Teleport fade (WILD-20).** A teleport from the map happens behind a fade to black
+(`AWildernessCharacter::StartTeleportFade`, `TickTeleportFade`; the camera manager's manual fade,
+`SetManualCameraFade`, set from the character's Tick):
+
+1. **Out.** On the confirm the map closes and the screen fades to black over 0.3 s
+   (`TeleportFadeOutSeconds`) at the old place. The player is not moved yet.
+2. **Black.** When it is black, `TravelTo` moves the player and the hold of steps 5 and 6 above
+   runs. The screen stays black until the player is set down, and then until the nature cells
+   within 300 m (`TeleportFadeStreamingRadius`) are activated too, at most 2 s more
+   (`TeleportFadeExtraWait`), so the trees just past the hold's 50 m do not pop in. That query asks
+   every 0.1 s (`StreamingCheckInterval`, as the hold does) and only about the nature cells' grid
+   (`NatureGridName`, `MainPartition`; `TargetGrids`), so a future grid whose loading range is
+   shorter than 300 m cannot hold the screen black for the whole 2 s every time (today the only
+   other grid, the HLODs', loads within 32 km). At the first fade
+   the character checks that the grid exists and logs `... asks about grid MainPartition only: 245
+   of the 307 streaming cells (by grid: MainPartition 245, HLOD0 62)`; if no cell is in that grid
+   it warns and asks about every grid. If the hold timed out, the fade comes in at once (`the hold
+   timed out`); `TravelTo` resets that flag, so only this travel's own hold counts.
+3. **In.** It fades back in over 0.5 s (`TeleportFadeInSeconds`), so even a teleport that needs no
+   wait (a lake far from any tree) takes 0.8 s and looks deliberate.
+
+Details:
+
+- **Even fade.** The engine blends the overlay towards black in linear light: an amount A leaves
+  (1 − A)^(1/2.2) of the brightness on screen (a photo at A = 0.43 kept 78%), so a linear ramp
+  stayed bright and went dark only at the end. The character passes 1 − (1 − t)^2.2, so the
+  brightness on screen falls evenly (a photo at t = 0.36 kept 63%).
+- **Clock.** Real frame time (slomo does not stretch it). The visible ramp advances at most 0.1 s
+  per frame (`TeleportFadeMaxStep`), so a hitch cannot skip it; the 40 s black limit and the 2 s
+  extra wait count the real time unclamped, so a low frame rate does not stretch them (at
+  `t.MaxFPS 5` the limit fired 40.0 s after the travel by the wall clock; counted in clamped steps
+  it would have taken 80 s). While the map pauses the game the fade stops and keeps its amount,
+  and the black time does not count; it goes on when the map closes.
+- **Input** does nothing from the confirm until the fade-in ends: move, look, jump, sprint, photo
+  mode, shutter, zoom, aperture and autofocus. The handlers return early while the fade runs
+  (`IgnoreInputWhileFading`), so whatever ends the fade (the fade-in finishing, the 40 s limit,
+  a cancel, `ClearTeleportFade` at end play or unpossession) gives the input back; there is no
+  ignore-input counter to balance. Releases still go through (`StopSprint`, `StopJumping`). A key
+  pressed during the fade and still held afterwards (Shift) does not act until pressed again; a
+  held movement key moves the player as soon as the fade ends. The map key still works, for a
+  second teleport or a cancel. Presses ignored are logged (`teleport fade: ignored jump (black)`)
+  and the `done` line counts them.
+- **Closing the map during the fade-out cancels the teleport.** Reopen the map while the screen is
+  fading out (it stops there) and close it without choosing a point (M, Escape, View, B): the
+  player does not travel and the screen fades back in from where it was (`teleport fade: cancelled
+  at 0.34 black (the map closed without a choice: Escape) ...`, `done (cancelled)`). Choosing a
+  point redirects instead. Once the screen is black the player has already travelled, so closing
+  the map then (or during the fade-in) lets the fade go on.
+- **A second teleport** during the fade-out redirects it (only the new point is visited); while
+  black, it travels at once and restarts the hold; during the fade-in, it fades out again from
+  where it is.
+- **Never stuck black.** The hold ends by its own timeout (30 s, `-SpawnWaitTimeout`), and the
+  fade then comes back in. If the player is still held after 40 s black (`TeleportFadeMaxBlack`),
+  it fades in anyway with a warning. The hold's timeout counts game seconds, which run slower than
+  real ones with slomo or with frames longer than the world's frame-time limit, so the 40 s limit
+  can come first even with the default timeout. End play and unpossession clear the fade at once
+  (`ClearTeleportFade`). If the controller's camera manager changes during a fade, the fade is
+  taken off the old one first. Only map teleports fade; the spawn and a fall out of the world do not.
+- **Log lines** (`LogTemp`): `Wilderness: teleport fade: confirmed ...` (with the fade's state when
+  a second teleport comes), `... fading in (<why>) after N s black; at <where>, movement M, ground
+  under the player (...); nature cells within 50 m loaded, within 300 m ..., within 1500 m ...`
+  and `... done ...; out N s, black N s (held for streaming N s, then N s more), in N s; N s from
+  the confirm (real seconds); input ignored: N move / look frames, N presses`. `Wilderness: teleport result ...` now waits until the fade is over.
+
+**Tests** (logs and photos in `Saved/WILD-20/`, git-ignored). Ten teleports in one run, alternating
+between opposite sides of the map (13–17 km each; two forests, two Jackson Lake points, high
+meadow, sagebrush flats):
+
+    ... /Game/Maps/Tetons -game -RenderOffscreen -ResX=1920 -ResY=1080 "-MapTeleport=681800,-615700;-390400,733800;550000,-400000;-750000,0;750000,0;-595100,-575900;550000,550000;2500,-761700;0,750000;450500,-762000" -TeleportPhotos -AutoPhoto -AutoPhotoDelay=900 "-ExecCmds=r.SetRes 1920x1080w,r.VSync 0"
+
+| # | Point (X, Y cm) | What | Result | Held s | Black s (after set down) | Confirm to clear s |
+|---|---|---|---|---|---|---|
+| 1 | 681800, -615700 | lodgepole forest, NE | standing 8°, 0.00 m off | 0.30 | 0.30 (+0.00) | 2.32 (mid-fade photos) |
+| 2 | -390400, 733800 | spruce-fir, 2795 m, SW | standing 12°, 0.00 m | 0.84 | 1.60 (+0.76) | 2.41 |
+| 3 | 550000, -400000 | Jackson Lake, 36 m deep | swimming, eyes 20 cm above, 0.00 m | 0.02 | 0.02 (+0.00) | 0.90 |
+| 4 | -750000, 0 | alpine meadow, W | standing 7°, 0.00 m | 0.59 | 0.64 (+0.05) | 1.47 |
+| 5 | 750000, 0 | sagebrush, E | standing 1°, 0.00 m | 0.52 | 0.95 (+0.43) | 1.77 |
+| 6 | -595100, -575900 | lodgepole forest, NW | standing 14°, 0.00 m | 0.55 | 0.55 (+0.00) | 1.36 |
+| 7 | 550000, 550000 | sagebrush, SE | standing 0°, 0.00 m | 0.28 | 0.28 (+0.00) | 1.10 |
+| 8 | 2500, -761700 | sagebrush, N | standing 15°, 0.00 m | 0.43 | 0.43 (+0.00) | 1.25 |
+| 9 | 0, 750000 | sagebrush, S | standing 1°, 0.00 m | 0.57 | 0.71 (+0.14) | 1.53 |
+| 10 | 450500, -762000 | Jackson Lake, 5.5 m deep | swimming, eyes 20 cm above, 0.00 m | 0.02 | 0.02 (+0.00) | 0.84 |
+
+After the review fixes (input ignored during the fade, real-time limits, the 300 m query throttled
+and on the nature grid only) the same run (`r2_chain.log`, photos `r2_chain_*.png`) gave the same
+landings (same slopes, 0.00 m off, both lake points swimming with the eyes 20 cm above the water,
+every capsule clear) and held 0.02–1.37 s, black 0.02–1.69 s (0–0.72 s of it after the set-down,
+3 of 10 waited), 0.90–2.60 s from confirm to clear (3.01 s for the first, with its two mid-fade
+photos).
+
+Every capsule was clear and every fade came back in with ground under the player and the cells
+within 50 m and 300 m activated; the cells within 1.5 km were all activated only at the second lake
+point. Out took 0.30–0.32 s and in 0.49–0.57 s, except the first teleport (1.39 s out, 0.62 s in),
+whose two mid-fade photos stalled frames. At both lake points the streaming queries reported the
+cells within 300 m activated after 0.02 s; probably no nature cell reaches those parts of the lake
+(not checked).
+
+**How long to stay black.** The same ten points with the extra wait off
+(`-TeleportFadeRadius=5000`) and at the whole loading range (`-TeleportFadeRadius=150000`), one run
+each, no photos:
+
+| Fade waits for | Extra black after set down | Confirm to clear, mean |
+|---|---|---|
+| 50 m (no extra wait) | 0 | 1.31 s |
+| 300 m (shipped) | 0–0.76 s, mean 0.14 s; 4 of 10 waited | 1.50 s (with photos) |
+| 1.5 km (the whole loading range) | 0–0.83 s, mean 0.42 s; 9 of 10 waited, none hit the 2 s limit | 1.65 s |
+
+300 m covers the trees that draw as full meshes (to 55 m) and the billboard band (to 120 m) with
+room to spare. Past that a cell not yet loaded shows its HLOD, whose merged billboards look much
+like the cell's own, so waiting for the whole range would add about 0.3 s per teleport for little
+change. Other jobs loaded this Mac during all runs, so the times are rough.
+
+Other paths:
+
+- **30 s timeout:** `-MapTeleport=800000,400000 -TeleportNotLoaded -TeleportPhotos -AutoPhoto
+  -AutoPhotoDelay=50`. The hold warned `... were not all activated after 30.1 s`, the player was
+  set down at the point, and the fade came in `(the hold timed out) after 30.09 s black`; standing,
+  0.00 m off, capsule clear.
+- **Black limit:** the same with `-SpawnWaitTimeout=60`: `still held after 40 s black; fading in
+  anyway`, fade-in with `the player is still held`. With the fade over, `-TeleportNotLoaded` no
+  longer applies, so the hold ended 0.6 s later and set the player down (standing, 0.00 m off).
+- **Second teleport while held:** `-MapTeleport=800000,400000;-750000,0 -MapTeleportGap=1.5
+  -TeleportNotLoaded -SpawnWaitTimeout=5`: the map opened over the black screen (game paused), the
+  confirm found the fade `black at 1.00` and travelled at once; one fade-in after the second
+  hold's 5 s timeout, one result, at the second point. With `-MapTeleportGap=0.5` and no forcing
+  the second confirm came 0.24 s into the first hold: the same, 1.60 s from that confirm to clear.
+- **Second teleport during the fade-out** (`-MapTeleportGap=0.15`): `fading out at 0.51 black;
+  redirecting the fade-out`; only the second point was visited. **During the fade-in**
+  (`-MapTeleportGap=2.5 -TeleportNotLoaded -SpawnWaitTimeout=2`): `fading in at 0.63 black;
+  fading out`, back to black in 0.13 s, then the second teleport as usual.
+- **End play while black** (`-TeleportNotLoaded -AutoPhoto -AutoPhotoDelay=10`): the photo at
+  10 s is black (every pixel 0) and the quit logs `teleport fade: cleared (end play) while black`.
+- **A timeout from an earlier hold** (review fix): `-MapTeleport=681800,-615700;682800,-615700
+  -SpawnWaitTimeout=0`. The first teleport's hold times out at once (a legitimate `the hold timed
+  out`); the second lands 1 km away where the cells are already loaded. Before the fix it faded in
+  at once with `(the hold timed out)` too (`pre_stale.log`, and with `-TeleportFadeRadius=200000`,
+  `pre_stale_r2000.log`, skipping the 2 s wait). After it: `(cells within 300 m loaded) after 0.00
+  s black`, and with the 2 km radius `(cells within 2000 m still not all loaded after 2.0 s more)
+  after 2.03 s black` (`r2_stale*.log`).
+- **Black limit at a low frame rate** (review fix): the black-limit run with `t.MaxFPS 5`
+  (`r2_blackcap_fps5.log`): `still held after 40.0 s black (real seconds, unpaused; 40.0 s by the
+  wall clock since the travel)`, 200 frames; the ramp took 0.80 s out and 1.20 s in (0.1 s a
+  frame at most).
+- **Input during the fade** (`-MapTeleport=750000,0 -MapInputTest=fade -TeleportFadeRadius=200000`,
+  no `-AutoPhoto`; the 2 km radius keeps the screen black 2 s after the set-down): 10/10, twice
+  (`r2_input_fade.log`). With W and Shift held and the right stick pushed throughout, and Space, P,
+  Enter, A and the right trigger tapped in each of the three phases, the player moved 0.00 cm,
+  turned 0.000°, did not jump, sprint, enter photo mode or take a photo (10 presses logged as
+  ignored); one second after the fade the same held input had walked them 1.7 m and turned them
+  162°, and Space jumped.
+- **Cancel** (`-MapTeleport=750000,0 -MapInputTest=cancel`): 5/5, three times (`r2_input_cancel.log`,
+  `r2_arg_multi_input.log`). M reopened the map at 0.34 black, the fade held there while it was
+  open, Escape closed it, the screen faded back in in 0.17 s and the player was 0.00 cm from where
+  they started 3.7 s later.
+- **Test-hook arguments:** an empty `-MapTeleport=` logs `-MapTeleport= has no points`, `1,,2`
+  logs `1,,2 is not two numbers`; `-MapInputTest` with two points logs an error and runs the
+  first only.
+- `-MapInputTest=mouse` passed (10/10). `-MapInputTest=gamepad` first failed at the stick step
+  (cursor 6.0–7.7 km from the target after 30 s, three runs), also with the WILD-19 code rebuilt
+  unchanged: the map followed Slate's mouse moves for this Mac's resting pointer (see *Cursor*
+  and *Traps*). After the fix it passed 13/13 in three runs, one at `t.MaxFPS 15` (69 ms frames):
+  the speed check moved the cursor within 0.5% of its speed times the real time in all three
+  (54–57 frames of 18–19 ms, and 15 frames of 69 ms), and the steering reached 1.4–1.5 m in
+  1.4–2.1 s. With only the fix taken out, the test fails with the cursor held 7.1 km from the
+  target, at the resting pointer. Logs: `Saved/WILD-20/final_*.log`, `regress_noguard3.log`.
+  After the review fixes the gamepad test has a 14th check: the stick pushed, then every user's
+  focus cleared before its release, the cursor must stay put (`SWildernessMap::OnFocusLost`
+  forgets the stick). It passed 14/14 twice and `mouse` 10/10 (`r2_gamepad*.log`, `r2_mouse.log`);
+  with the reset in `OnFocusLost` taken out the cursor drifted 2.2 km in 0.8 s and the test failed
+  (`r2_regress_focuslost.log`).
+
+Photos: `chain_r300_01.png` (half-way through the first fade-out), `_02` (half-way through the
+first fade-in), `_03`–`_12` (each teleport just after its fade-in); `timeout30_*.png`;
+`endplay_black_01.png` (black during a hold).
+
+**Not done.** The fade waits only for World Partition cells, not for Nanite or texture streaming.
+The camera-manager switch during a fade (it clears the old one's fade) is not exercised by any test.
+The ten photos just after the fade-in show no blurred or missing trees, but a slower machine could
+still show the near detail sharpening after the fade. Not tested by hand with a real mouse or
+gamepad.
+
 ## Mac notes
 
 - **Build the editor:**
@@ -1142,6 +1477,15 @@ clone; all worktrees of a clone share it):
   animation and with the component tick off. The spruce use the lodgepole meshes until a
   static spruce pack is added. `primary_component_tick.can_ever_tick` isn't writable
   from Python; `AddMeshInstances` turns the tick off in C++.
+- **Slate sends mouse moves while the pointer is at rest** (WILD-20). Every frame or two while
+  the pointer is over the game window (`-RenderOffscreen` runs too), the widget under it gets
+  `OnMouseMove` with a zero cursor delta at the pointer's position. The map set its cursor from
+  every move, so with the pointer resting on the picture the gamepad stick could not move the
+  cursor: `-MapInputTest=gamepad` failed with the cursor stuck 6.0–7.7 km from the target, at
+  wherever this Mac's pointer was, and passed when the pointer happened to be off the picture.
+  Act on a mouse move only when its cursor delta is not zero. Simulated-input runs also get the
+  real mouse of whoever is using the Mac; the gamepad test has the map ignore its moves during the
+  stick steps.
 
 ## Frame rate
 

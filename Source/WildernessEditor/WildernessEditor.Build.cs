@@ -18,6 +18,7 @@ public class WildernessEditor : ModuleRules
 			"UnrealEd",
 			"AssetRegistry",
 			"Landscape",
+			"MaterialEditor",
 			"Foliage",
 			"GeometryCore",
 			"MeshDescription",

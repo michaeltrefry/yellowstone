@@ -1,0 +1,240 @@
+{
+  "about": "Which Fab model each kind of plant, rock and ground surface uses. Swap a model by editing its path here; nothing else names Fab assets. Paths are Unreal package paths (/Game/...). An empty list means the kind is not downloaded yet; docs/FAB_ASSETS.md says what to add. Kinds with collision true block the player (E5). 'far' meshes replace 'near' ones in the distance. Terrain kinds (terrain_*) list texture maps: base colour, normal, and occlusion-roughness-metallic.",
+  "kinds": {
+    "grass": {
+      "collision": false,
+      "near": [
+        "/Game/Light_Foliage/Meshes/SM_Grass_02",
+        "/Game/Light_Foliage/Meshes/SM_Grass_03",
+        "/Game/Light_Foliage/Meshes/SM_Grass_06",
+        "/Game/Light_Foliage/Meshes/SM_Grass_08",
+        "/Game/PN_GrassLibrary/Meshes/grassMesh/lowGrass_04_02_SM",
+        "/Game/PN_GrassLibrary/Meshes/grassMesh/lowGrass_10_02_SM"
+      ],
+      "far": []
+    },
+    "wildflowers": {
+      "collision": false,
+      "near": [
+        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_04_01",
+        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_10_01",
+        "/Game/PN_MeadowFlowers/Meshes/flowerMesh/flower_17_01",
+        "/Game/Light_Foliage/Meshes/SM_Flowers_01"
+      ],
+      "far": []
+    },
+    "sagebrush": {
+      "collision": false,
+      "near": [
+        "/Game/Light_Foliage/Meshes/SM_Shrub_01",
+        "/Game/Light_Foliage/Meshes/SM_Bush_03",
+        "/Game/Light_Foliage/Meshes/SM_Bush_04"
+      ],
+      "far": []
+    },
+    "lodgepole_pine": {
+      "collision": true,
+      "near": [
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_D_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_F_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_G_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_W_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_small_HD"
+      ],
+      "far": [
+        "/Game/Pinus_Contorta/Mesh/Pinus_contorta_F_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_D_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_G_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_W_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_small_HD_billboard"
+      ]
+    },
+    "engelmann_spruce": {
+      "collision": true,
+      "near": [
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_G_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_F_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_D_HD",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_small_HD"
+      ],
+      "far": [
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_G_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/Pinus_contorta_F_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_D_HD_billboard",
+        "/Game/Pinus_Contorta/Mesh/SM_Pinus_contorta_small_HD_billboard"
+      ]
+    },
+    "aspen": {
+      "collision": true,
+      "near": [
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_01/SM_BirchTree_01",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_02/SM_BirchTree_02",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_03/SM_BirchTree_03",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_04/SM_BirchTree_04",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_05/SM_BirchTree_05",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_06/SM_BirchTree_06",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_07/SM_BirchTree_07",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchTree_08/SM_BirchTree_08"
+      ],
+      "far": []
+    },
+    "aspen_young": {
+      "collision": false,
+      "near": [
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchSapling_01/SM_BirchTree_Sapling_01",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchSapling_02/SM_BirchTree_Sapling_02",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchSapling_03/SM_BirchTree_Sapling_03",
+        "/Game/FC_BirchTreeSample/Lowland_TreeModels/BirchSeedling_01/SM_BirchTree_Seedling_01"
+      ],
+      "far": []
+    },
+    "boulders": {
+      "collision": true,
+      "near": [
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_001",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_002",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_003",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_004",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_005",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_006",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_007",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_008",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_009",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_010",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_011",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_012",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_013",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_014",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_015",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_016",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_017",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_018",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_019",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_020",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_021",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_022",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_023",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_024",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_025",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_026",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_027",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_028",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_029",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Medium/SM_Rock_Granite_M_A01_030"
+      ],
+      "far": []
+    },
+    "scree": {
+      "collision": false,
+      "near": [
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_001",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_002",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_003",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_004",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_005",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_006",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_007",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_008",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_009",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_010",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_011",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_012",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_013",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_014",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_015",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_016",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_017",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_018",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_019",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_020",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_021",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_022",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_023",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_024",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_025",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_026",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_027",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_028",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_029",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_030",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_031",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_032",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_033",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_034",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_035",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_036",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_037",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_038",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_039",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Small/SM_Rock_Granite_S_A01_040"
+      ],
+      "far": []
+    },
+    "cliff_rock": {
+      "collision": true,
+      "near": [
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_001",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_002",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_003",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_004",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_005",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_006",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_007",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_008",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_009",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_010",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_011",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_012",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_013",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_014",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_015",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_016",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_017",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_018",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_019",
+        "/Game/GraniteFormations/Meshes/Rocks_Granite_Large/SM_Rock_Granite_L_A01_020"
+      ],
+      "far": []
+    },
+    "terrain_grass": {
+      "collision": false,
+      "near": [
+        "/Game/GraniteFormations/Textures/Landscape/T_LS_SteppeGrass_BC",
+        "/Game/GraniteFormations/Textures/Landscape/T_LS_SteppeGrass_NRM",
+        "/Game/GraniteFormations/Textures/Landscape/T_LS_SteppeGrass_ORM"
+      ],
+      "far": []
+    },
+    "terrain_dirt": {
+      "collision": false,
+      "near": [
+        "/Game/GraniteFormations/Textures/Landscape/T_LS_DrySoil_BC",
+        "/Game/GraniteFormations/Textures/Landscape/T_LS_DrySoil_NRM",
+        "/Game/GraniteFormations/Textures/Landscape/T_LS_DrySoil_ORM"
+      ],
+      "far": []
+    },
+    "terrain_rock": {
+      "collision": false,
+      "near": [
+        "/Game/GraniteFormations/Textures/Landscape/T_LS_Rock_BC",
+        "/Game/GraniteFormations/Textures/Landscape/T_LS_Rock_NRM",
+        "/Game/GraniteFormations/Textures/Landscape/T_LS_Rock_ORM"
+      ],
+      "far": []
+    },
+    "terrain_snow": {
+      "collision": false,
+      "near": [
+        "/Game/Fab/Megascans/WindsweptSnow/T_WindsweptSnow_BC",
+        "/Game/Fab/Megascans/WindsweptSnow/T_WindsweptSnow_NRM",
+        "/Game/Fab/Megascans/WindsweptSnow/T_WindsweptSnow_ORM"
+      ],
+      "far": []
+    }
+  }
+}

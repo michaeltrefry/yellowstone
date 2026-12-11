@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
+#include "WildernessNatureCollision.h"
 #include "WildernessBuildLibrary.generated.h"
 
 class ALandscape;
@@ -10,6 +11,8 @@ class AWaterBodyLake;
 class UGerstnerWaterWaveGeneratorBase;
 class UGerstnerWaterWaves;
 class AWildernessLake;
+class UHLODLayer;
+class UMaterialExpression;
 class UMaterialInterface;
 
 /**
@@ -33,9 +36,44 @@ public:
 		int32 SectionsPerComponent, FVector Location, FVector Scale, UMaterialInterface* Material,
 		int32 GridSizeInComponents);
 
+	/**
+	 * Turn Nanite on or off for Landscape and all its streaming proxies. LODIndex is the landscape
+	 * LOD the Nanite meshes are made from (0 = every vertex, 1 = every second one). Turning it on
+	 * builds the Nanite meshes now. Returns the number of proxies whose Nanite mesh is built and up
+	 * to date (0 when turning it off), or -1 on an error, including any proxy left without an
+	 * up-to-date Nanite mesh.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static int32 SetLandscapeNanite(ALandscape* Landscape, bool bEnable, int32 LODIndex);
+
+	/**
+	 * Connect output FromOutputName ("" for the first) of FromExpression to its material's
+	 * Displacement input (Nanite tessellation), which Python's MaterialProperty enum leaves out.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static bool ConnectMaterialDisplacement(UMaterialExpression* FromExpression, const FString& FromOutputName);
+
 	/** Turn World Partition streaming on or off for the current editor world. */
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
 	static bool SetWorldStreamingEnabled(bool bEnabled);
+
+	/**
+	 * Set the streaming grid of the editor world (a runtime hash set with one main partition, the
+	 * World Partition default): its cells are CellSize cm wide and load within LoadingRange cm of the
+	 * player. Past that, actors in HLODLayers[i] show as HLODs, streamed on a grid of HLODCellSizes[i]
+	 * cm cells loaded within HLODLoadingRanges[i] cm (finest level first). Replaces any earlier HLOD
+	 * setups. False if the world has no such grid or the arrays differ in length.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static bool SetStreamingGrid(int32 CellSize, int32 LoadingRange, const TArray<UHLODLayer*>& HLODLayers,
+		const TArray<int32>& HLODCellSizes, const TArray<int32>& HLODLoadingRanges);
+
+	/**
+	 * Set whether Actor streams with the World Partition grid (true) or is always loaded (false).
+	 * False if Actor is null or its flag can't change.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static bool SetActorSpatiallyLoaded(AActor* Actor, bool bSpatiallyLoaded);
 
 	/** Terrain height (world cm) at X,Y, or -1e9 if no landscape component covers it. */
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
@@ -65,6 +103,42 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
 	static UGerstnerWaterWaves* SetGerstnerWaves(AWaterBody* WaterBody, UGerstnerWaterWaveGeneratorBase* Generator);
+
+	/** Spawn an actor whose only component is a static scene root at Location (a nature cell). */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static AActor* SpawnEmptyActor(const FString& Label, FVector Location);
+
+	/**
+	 * Add one instanced component showing Mesh to Actor, with static mobility: a hierarchical instanced
+	 * static mesh for a UStaticMesh (it, unlike a plain instanced static mesh drawn without Nanite,
+	 * applies the per-instance cull distances) or an instanced skinned mesh
+	 * for a skinned asset (Nanite skeletal meshes). Transforms are world space; with Ground set, each
+	 * transform's Z is added to the terrain height at its XY, or at GroundAt[i] if GroundAt is not
+	 * empty (one point per transform: a collider snaps to the ground under the mesh it belongs to,
+	 * not under its own centre). Set the component's properties
+	 * (collision, culling, shadows) before calling RegisterInstances. Null if Mesh is neither kind.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static UPrimitiveComponent* AddMeshInstances(AActor* Actor, UObject* Mesh, const TArray<FTransform>& Transforms,
+		ALandscape* Ground, const TArray<FVector2D>& GroundAt);
+
+	/** Register a component made by AddMeshInstances, after its properties are set. */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static void RegisterInstances(UPrimitiveComponent* Component);
+
+	/**
+	 * Add a UWildernessNatureCollision to a nature cell Actor holding Pairs: at BeginPlay it turns off
+	 * each collider whose visual mesh is missing (a checkout without the Fab packs).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static UWildernessNatureCollision* AddNatureCollision(AActor* Actor, const TArray<FWildernessColliderPair>& Pairs);
+
+	/**
+	 * World-space locations of every instance of an instanced static or skinned mesh component. Logs an
+	 * error and returns nothing if the skinned instance data can't be read.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static TArray<FVector> GetInstanceLocations(UPrimitiveComponent* Component);
 
 	/**
 	 * End a scripted editor run now, with exit code 0: flush the log, then exit without the

@@ -3,6 +3,8 @@
 #include "ActorFactories/ActorFactory.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "CompGeom/PolygonTriangulation.h"
+#include "Components/HierarchicalInstancedStaticMeshComponent.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Editor.h"
 #include "Engine/StaticMesh.h"
@@ -12,9 +14,11 @@
 #include "Landscape.h"
 #include "LandscapeEdit.h"
 #include "LandscapeEditLayer.h"
+#include "LandscapeEditTypes.h"
 #include "LandscapeInfo.h"
 #include "LandscapeProxy.h"
 #include "LandscapeSubsystem.h"
+#include "MaterialEditingLibrary.h"
 #include "Misc/FileHelper.h"
 #include "StaticMeshAttributes.h"
 #include "WaterBodyComponent.h"
@@ -22,6 +26,9 @@
 #include "WaterSplineComponent.h"
 #include "WildernessLake.h"
 #include "WorldPartition/WorldPartition.h"
+#include "WorldPartition/HLOD/HLODLayer.h"
+#include "WorldPartition/RuntimeHashSet/RuntimePartition.h"
+#include "WorldPartition/RuntimeHashSet/WorldPartitionRuntimeHashSet.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWildernessBuild, Log, All);
 
@@ -125,6 +132,69 @@ ALandscape* UWildernessBuildLibrary::ImportLandscapeR16(const FString& Heightmap
 	return Landscape;
 }
 
+int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bEnable, int32 LODIndex)
+{
+	UWorld* World = Landscape ? Landscape->GetWorld() : nullptr;
+	ULandscapeInfo* Info = Landscape ? Landscape->GetLandscapeInfo() : nullptr;
+	ULandscapeSubsystem* Subsystem = World ? World->GetSubsystem<ULandscapeSubsystem>() : nullptr;
+	// Both are protected: set them by reflection, as the details panel does.
+	FBoolProperty* EnableProperty = FindFProperty<FBoolProperty>(ALandscapeProxy::StaticClass(), TEXT("bEnableNanite"));
+	FIntProperty* LODProperty = FindFProperty<FIntProperty>(ALandscapeProxy::StaticClass(), TEXT("NaniteLODIndex"));
+	if (!Info || !Subsystem || !EnableProperty || !LODProperty)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("SetLandscapeNanite: no landscape info or subsystem, or the Nanite properties are missing"));
+		return -1;
+	}
+
+	// The proxies inherit these from the landscape; set them on each too, so every proxy
+	// package is dirtied and saved with the new value.
+	int32 NumProxies = 0;
+	Info->ForEachLandscapeProxy([&](ALandscapeProxy* Proxy)
+	{
+		Proxy->Modify();
+		EnableProperty->SetPropertyValue_InContainer(Proxy, bEnable);
+		LODProperty->SetPropertyValue_InContainer(Proxy, LODIndex);
+		FPropertyChangedEvent EnableEvent(EnableProperty);
+		Proxy->PostEditChangeProperty(EnableEvent);
+		FPropertyChangedEvent LODEvent(LODProperty);
+		Proxy->PostEditChangeProperty(LODEvent);
+		++NumProxies;
+		return true;
+	});
+
+	if (!bEnable)
+	{
+		UE_LOG(LogWildernessBuild, Display, TEXT("Nanite off on %d landscape proxies"), NumProxies);
+		return 0;
+	}
+
+	TArray<ALandscapeProxy*> Roots = {Landscape};
+	// Builds only the proxies whose Nanite mesh is missing or out of date.
+	Subsystem->BuildNanite(UE::Landscape::EBuildFlags::WriteFinalLog, Roots);
+
+	int32 NumUpToDate = 0;
+	Info->ForEachLandscapeProxy([&](ALandscapeProxy* Proxy)
+	{
+		NumUpToDate += (Proxy->HasNaniteComponents() && Proxy->IsNaniteMeshUpToDate()) ? 1 : 0;
+		return true;
+	});
+	UE_LOG(LogWildernessBuild, Display, TEXT("Nanite on (LOD %d): %d of %d landscape proxies have an up-to-date Nanite mesh"),
+		LODIndex, NumUpToDate, NumProxies);
+	if (NumUpToDate < NumProxies)
+	{
+		// A proxy without a Nanite mesh renders as the old landscape: no relief, different LOD.
+		UE_LOG(LogWildernessBuild, Error, TEXT("SetLandscapeNanite: %d landscape proxies have no up-to-date Nanite mesh"),
+			NumProxies - NumUpToDate);
+		return -1;
+	}
+	return NumUpToDate;
+}
+
+bool UWildernessBuildLibrary::ConnectMaterialDisplacement(UMaterialExpression* FromExpression, const FString& FromOutputName)
+{
+	return FromExpression && UMaterialEditingLibrary::ConnectMaterialProperty(FromExpression, FromOutputName, MP_Displacement);
+}
+
 bool UWildernessBuildLibrary::SetWorldStreamingEnabled(bool bEnabled)
 {
 	UWorld* World = EditorWorld();
@@ -138,6 +208,90 @@ bool UWildernessBuildLibrary::SetWorldStreamingEnabled(bool bEnabled)
 	WorldPartition->SetEnableStreaming(bEnabled);
 	World->GetWorldSettings()->MarkPackageDirty();
 	UE_LOG(LogWildernessBuild, Display, TEXT("World Partition streaming %s"), bEnabled ? TEXT("enabled") : TEXT("disabled"));
+	return true;
+}
+
+namespace
+{
+	/** Set a reflected uint32 property (one C++ code here cannot reach directly). */
+	bool SetUInt32Property(UObject* Object, FName Name, uint32 Value)
+	{
+		FUInt32Property* Property = FindFProperty<FUInt32Property>(Object->GetClass(), Name);
+		if (!Property)
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("%s has no uint32 property %s"), *Object->GetClass()->GetName(), *Name.ToString());
+			return false;
+		}
+		Property->SetPropertyValue_InContainer(Object, Value);
+		return true;
+	}
+}
+
+bool UWildernessBuildLibrary::SetStreamingGrid(int32 CellSize, int32 LoadingRange, const TArray<UHLODLayer*>& HLODLayers,
+	const TArray<int32>& HLODCellSizes, const TArray<int32>& HLODLoadingRanges)
+{
+	UWorld* World = EditorWorld();
+	UWorldPartition* WorldPartition = World ? World->GetWorldPartition() : nullptr;
+	UWorldPartitionRuntimeHashSet* Hash = WorldPartition ? Cast<UWorldPartitionRuntimeHashSet>(WorldPartition->RuntimeHash) : nullptr;
+	if (!Hash || HLODLayers.Num() != HLODCellSizes.Num() || HLODLayers.Num() != HLODLoadingRanges.Num())
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("SetStreamingGrid: no runtime hash set, or the HLOD arrays differ in length"));
+		return false;
+	}
+	// RuntimePartitions is private to the hash; the editor's details panel edits it by reflection too.
+	FArrayProperty* PartitionsProperty = FindFProperty<FArrayProperty>(Hash->GetClass(), TEXT("RuntimePartitions"));
+	TArray<FRuntimePartitionDesc>* Partitions = PartitionsProperty ? PartitionsProperty->ContainerPtrToValuePtr<TArray<FRuntimePartitionDesc>>(Hash) : nullptr;
+	if (!Partitions || Partitions->Num() != 1 || !(*Partitions)[0].MainLayer)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("SetStreamingGrid: expected one runtime partition with a main layer"));
+		return false;
+	}
+	Hash->Modify();
+	FRuntimePartitionDesc& Main = (*Partitions)[0];
+	Main.MainLayer->Modify();
+	if (!SetUInt32Property(Main.MainLayer, TEXT("CellSize"), CellSize))
+	{
+		return false;
+	}
+	Main.MainLayer->LoadingRange = LoadingRange;
+	Main.HLODSetups.Reset();
+	for (int32 Index = 0; Index < HLODLayers.Num(); ++Index)
+	{
+		FRuntimePartitionHLODSetup& Setup = Main.HLODSetups.AddDefaulted_GetRef();
+		Setup.Name = *FString::Printf(TEXT("HLOD%d"), Index);
+		Setup.HLODLayers = {HLODLayers[Index]};
+		Setup.bIsSpatiallyLoaded = true;
+		Setup.PartitionLayer = Main.MainLayer->CreateHLODRuntimePartition(Index);
+		if (!Setup.PartitionLayer || !SetUInt32Property(Setup.PartitionLayer, TEXT("CellSize"), HLODCellSizes[Index]))
+		{
+			return false;
+		}
+		// HLOD actors are given the grid "<main partition>:<HLOD partition name>", and the grid is
+		// valid only if that name is the setup's (the copy starts with the main partition's name).
+		Setup.PartitionLayer->Name = Setup.Name;
+		Setup.PartitionLayer->LoadingRange = HLODLoadingRanges[Index];
+	}
+	Hash->MarkPackageDirty();
+	UE_LOG(LogWildernessBuild, Display, TEXT("Streaming grid: %d cm cells loaded within %d cm, %d HLOD level(s)"), CellSize, LoadingRange, HLODLayers.Num());
+	return true;
+}
+
+bool UWildernessBuildLibrary::SetActorSpatiallyLoaded(AActor* Actor, bool bSpatiallyLoaded)
+{
+	if (!Actor)
+	{
+		return false;
+	}
+	if (Actor->GetIsSpatiallyLoaded() != bSpatiallyLoaded)
+	{
+		if (!Actor->CanChangeIsSpatiallyLoadedFlag())
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("%s can't change whether it is spatially loaded"), *Actor->GetActorLabel());
+			return false;
+		}
+		Actor->Modify();
+		Actor->SetIsSpatiallyLoaded(bSpatiallyLoaded);
+	}
 	return true;
 }
 
@@ -396,6 +550,188 @@ UGerstnerWaterWaves* UWildernessBuildLibrary::SetGerstnerWaves(AWaterBody* Water
 	UE_LOG(LogWildernessBuild, Display, TEXT("Gerstner waves on %s: %d waves, max height %.1f cm"),
 		*WaterBody->GetActorLabel(), Waves->GetGerstnerWaves().Num(), Waves->GetMaxWaveHeight());
 	return Waves;
+}
+
+AActor* UWildernessBuildLibrary::SpawnEmptyActor(const FString& Label, FVector Location)
+{
+	UWorld* World = EditorWorld();
+	if (!World)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("No editor world"));
+		return nullptr;
+	}
+	AActor* Actor = World->SpawnActor<AActor>(Location, FRotator::ZeroRotator);
+	if (!Actor)
+	{
+		return nullptr;
+	}
+	USceneComponent* Root = NewObject<USceneComponent>(Actor, TEXT("Root"), RF_Transactional);
+	Root->SetMobility(EComponentMobility::Static);
+	Actor->SetRootComponent(Root);
+	Actor->AddInstanceComponent(Root);
+	Root->SetWorldLocation(Location);
+	Root->RegisterComponent();
+	Actor->SetActorLabel(Label);
+	return Actor;
+}
+
+UPrimitiveComponent* UWildernessBuildLibrary::AddMeshInstances(AActor* Actor, UObject* Mesh,
+	const TArray<FTransform>& Transforms, ALandscape* Ground, const TArray<FVector2D>& GroundAt)
+{
+	if (GroundAt.Num() > 0 && GroundAt.Num() != Transforms.Num())
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("AddMeshInstances: %d ground points for %d transforms"), GroundAt.Num(),
+			Transforms.Num());
+		return nullptr;
+	}
+	if (!Actor || !Mesh || !Actor->GetRootComponent())
+	{
+		return nullptr;
+	}
+
+	TArray<FTransform> Placed = Transforms;
+	if (ULandscapeInfo* Info = Ground ? Ground->GetLandscapeInfo() : nullptr)
+	{
+		// One bounds test per proxy instead of a height query against every proxy.
+		TArray<TPair<FBox, ALandscapeProxy*>> Proxies;
+		Info->ForEachLandscapeProxy([&Proxies](ALandscapeProxy* Proxy)
+		{
+			Proxies.Emplace(Proxy->GetComponentsBoundingBox(), Proxy);
+			return true;
+		});
+		int32 Missed = 0;
+		for (int32 Index = 0; Index < Placed.Num(); ++Index)
+		{
+			FTransform& T = Placed[Index];
+			FVector P = T.GetLocation();
+			const FVector2D At = GroundAt.Num() > 0 ? GroundAt[Index] : FVector2D(P.X, P.Y);
+			TOptional<float> H;
+			for (const TPair<FBox, ALandscapeProxy*>& Proxy : Proxies)
+			{
+				if (At.X >= Proxy.Key.Min.X && At.X <= Proxy.Key.Max.X && At.Y >= Proxy.Key.Min.Y && At.Y <= Proxy.Key.Max.Y)
+				{
+					H = Proxy.Value->GetHeightAtLocation(FVector(At.X, At.Y, 0.0));
+					if (H.IsSet())
+					{
+						break;
+					}
+				}
+			}
+			Missed += H.IsSet() ? 0 : 1;
+			P.Z += H.Get(0.0f);
+			T.SetLocation(P);
+		}
+		if (Missed > 0)
+		{
+			UE_LOG(LogWildernessBuild, Warning, TEXT("%d of %d instances of %s found no terrain"), Missed, Placed.Num(),
+				*Mesh->GetName());
+		}
+	}
+
+	// The component sits at the actor's origin, so world transforms become relative ones.
+	const FTransform ToLocal = Actor->GetActorTransform().Inverse();
+	for (FTransform& T : Placed)
+	{
+		T = T * ToLocal;
+	}
+
+	const FName Name = MakeUniqueObjectName(Actor, UPrimitiveComponent::StaticClass(), Mesh->GetFName());
+	UPrimitiveComponent* Result = nullptr;
+	if (UStaticMesh* StaticMesh = Cast<UStaticMesh>(Mesh))
+	{
+		// Always hierarchical: drawn without Nanite (a Nanite mesh with bDisallowNanite set), a plain
+		// instanced static mesh ignores the per-instance min draw and end cull distances (only the HISM
+		// and Nanite scene proxies apply them), and non-Nanite meshes need the hierarchy for LOD.
+		UHierarchicalInstancedStaticMeshComponent* Component =
+			NewObject<UHierarchicalInstancedStaticMeshComponent>(Actor, Name, RF_Transactional);
+		Component->SetMobility(EComponentMobility::Static);
+		Component->SetStaticMesh(StaticMesh);
+		Component->AddInstances(Placed, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/false, /*bUpdateNavigation=*/false);
+		Result = Component;
+	}
+	else if (USkinnedAsset* Skinned = Cast<USkinnedAsset>(Mesh))
+	{
+		UInstancedSkinnedMeshComponent* Component = NewObject<UInstancedSkinnedMeshComponent>(Actor, Name, RF_Transactional);
+		Component->SetMobility(EComponentMobility::Static);
+		Component->SetSkinnedAssetAndUpdate(Skinned);
+		// No animation is played: without a tick the game thread never updates them.
+		Component->PrimaryComponentTick.bStartWithTickEnabled = false;
+		TArray<int32> AnimationIndices;
+		AnimationIndices.Init(0, Placed.Num());
+		Component->AddInstances(Placed, AnimationIndices, /*bShouldReturnIds=*/false, /*bWorldSpace=*/false);
+		Result = Component;
+	}
+	else
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s is neither a static mesh nor a skinned asset"), *Mesh->GetPathName());
+		return nullptr;
+	}
+	Result->SetupAttachment(Actor->GetRootComponent());
+	Actor->AddInstanceComponent(Result);
+	return Result;
+}
+
+void UWildernessBuildLibrary::RegisterInstances(UPrimitiveComponent* Component)
+{
+	if (!Component)
+	{
+		return;
+	}
+	Component->RegisterComponent();
+	if (UHierarchicalInstancedStaticMeshComponent* Hism = Cast<UHierarchicalInstancedStaticMeshComponent>(Component))
+	{
+		Hism->BuildTreeIfOutdated(/*Async=*/false, /*ForceUpdate=*/true);
+	}
+}
+
+TArray<FVector> UWildernessBuildLibrary::GetInstanceLocations(UPrimitiveComponent* Component)
+{
+	TArray<FVector> Locations;
+	if (const UInstancedStaticMeshComponent* Ism = Cast<UInstancedStaticMeshComponent>(Component))
+	{
+		Locations.Reserve(Ism->GetInstanceCount());
+		for (int32 i = 0; i < Ism->GetInstanceCount(); ++i)
+		{
+			FTransform T;
+			Ism->GetInstanceTransform(i, T, /*bWorldSpace=*/true);
+			Locations.Add(T.GetLocation());
+		}
+	}
+	else if (const UInstancedSkinnedMeshComponent* Iskm = Cast<UInstancedSkinnedMeshComponent>(Component))
+	{
+		// The instance array is protected; read it through reflection.
+		const FArrayProperty* Prop = FindFProperty<FArrayProperty>(UInstancedSkinnedMeshComponent::StaticClass(), TEXT("InstanceData"));
+		if (!Prop)
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("GetInstanceLocations: no InstanceData on %s; can't read %s"),
+				*UInstancedSkinnedMeshComponent::StaticClass()->GetName(), *Iskm->GetPathName());
+		}
+		else
+		{
+			FScriptArrayHelper Array(Prop, Prop->ContainerPtrToValuePtr<void>(Iskm));
+			const FTransform ToWorld = Iskm->GetComponentTransform();
+			for (int32 i = 0; i < Array.Num(); ++i)
+			{
+				const FSkinnedMeshInstanceData* Data = reinterpret_cast<const FSkinnedMeshInstanceData*>(Array.GetRawPtr(i));
+				Locations.Add(ToWorld.TransformPosition(FVector(Data->Transform.GetLocation())));
+			}
+		}
+	}
+	return Locations;
+}
+
+UWildernessNatureCollision* UWildernessBuildLibrary::AddNatureCollision(AActor* Actor, const TArray<FWildernessColliderPair>& Pairs)
+{
+	if (!Actor)
+	{
+		return nullptr;
+	}
+	UWildernessNatureCollision* Component =
+		NewObject<UWildernessNatureCollision>(Actor, TEXT("NatureCollision"), RF_Transactional);
+	Component->Pairs = Pairs;
+	Actor->AddInstanceComponent(Component);
+	Component->RegisterComponent();
+	return Component;
 }
 
 void UWildernessBuildLibrary::QuitEditorNow()

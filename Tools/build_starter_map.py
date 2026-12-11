@@ -49,7 +49,11 @@ sun_light.set_editor_property("intensity", 10.0)
 sun_light.set_editor_property("cast_cloud_shadows", True)
 
 spawn(unreal.SkyAtmosphere, label="SkyAtmosphere")
-spawn(unreal.VolumetricCloud, label="Clouds")
+clouds = spawn(unreal.VolumetricCloud, label="Clouds")
+# Fewer self-shadow samples per cloud ray: about 2 ms less GPU time a frame with no
+# visible change (WILD-5, docs/HANDOFF.md "Frame rate").
+clouds.get_component_by_class(unreal.VolumetricCloudComponent).set_editor_property(
+    "shadow_view_sample_count_scale", 0.3)
 
 sky = spawn(unreal.SkyLight, (0, 0, 1000), label="SkyLight")
 sky_light = component(sky, unreal.SkyLightComponent)

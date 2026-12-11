@@ -5,6 +5,7 @@
 #   NATURE_MAP=/Game/Test/WaterPluginTest Tools/build_nature.sh   the 1/8-scale test map
 #   NATURE_REGION=xmin,xmax,ymin,ymax (cm)       only that part of the map (quick tests)
 #   NATURE_KINDS=lodgepole_pine,boulders          only those kinds (quick tests)
+#   NATURE_IMPOSTORS=0                           far pines as billboards, not impostors (A/B tests)
 # Runs Tools/nature_placement.py (python3 with numpy and Pillow), then Tools/build_nature.py
 # in an unattended editor started on the small Wilderness map (build_nature.py loads the meshes,
 # then the map). Rendering stays on (the map holds a landscape;
@@ -19,6 +20,8 @@ python=python3
 export NATURE_MAP=${NATURE_MAP:-/Game/Maps/Tetons}
 
 "$python" "$root/Tools/nature_placement.py"
+# The pines' impostors (WILD-23), if not baked yet; without them the far pines stay billboards.
+[[ ${NATURE_IMPOSTORS:-1} == 0 ]] || "$root/Tools/bake_impostors.sh" || echo "impostor bake failed; far pines stay billboards" >&2
 # Judge the run by the "Wilderness nature: saved" line; the editor's exit code is unreliable.
 "$editor" "$root/Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root/Tools/build_nature.py" \
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |

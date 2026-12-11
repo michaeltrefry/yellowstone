@@ -23,6 +23,7 @@
 #include "LandscapeSubsystem.h"
 #include "MaterialEditingLibrary.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "StaticMeshAttributes.h"
 #include "WaterBodyComponent.h"
 #include "WaterBodyLakeActor.h"
@@ -42,6 +43,34 @@ namespace
 	{
 		return GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
 	}
+
+	/** Path relative to the project folder (unchanged if it is relative already or elsewhere). */
+	FString ProjectRelative(const FString& Path)
+	{
+		if (FPaths::IsRelative(Path))
+		{
+			return Path;
+		}
+		FString Relative = Path;
+		const FString Project = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
+		return FPaths::MakePathRelativeTo(Relative, *Project) ? Relative : Path;
+	}
+}
+
+bool UWildernessBuildLibrary::MakeLandscapeReimportPathRelative(ALandscape* Landscape)
+{
+	if (!Landscape)
+	{
+		return false;
+	}
+	const FString Relative = ProjectRelative(Landscape->ReimportHeightmapFilePath);
+	if (Relative != Landscape->ReimportHeightmapFilePath)
+	{
+		Landscape->Modify();
+		Landscape->ReimportHeightmapFilePath = Relative;
+		UE_LOG(LogWildernessBuild, Display, TEXT("Landscape re-import path: %s"), *Relative);
+	}
+	return true;
 }
 
 ALandscape* UWildernessBuildLibrary::ImportLandscapeR16(const FString& HeightmapPath, int32 Verts,
@@ -98,7 +127,7 @@ ALandscape* UWildernessBuildLibrary::ImportLandscapeR16(const FString& Heightmap
 	}
 
 	Landscape->Import(FGuid::NewGuid(), 0, 0, Verts - 1, Verts - 1, SectionsPerComponent, QuadsPerSection,
-		HeightData, *HeightmapPath, LayerData, ELandscapeImportAlphamapType::Additive,
+		HeightData, *ProjectRelative(HeightmapPath), LayerData, ELandscapeImportAlphamapType::Additive,
 		TArrayView<const FLandscapeLayer>());
 
 	ULandscapeInfo* Info = Landscape->GetLandscapeInfo();

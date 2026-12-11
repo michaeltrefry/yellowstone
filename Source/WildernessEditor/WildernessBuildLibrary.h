@@ -51,6 +51,14 @@ public:
 	static int32 SetLandscapeNanite(ALandscape* Landscape, bool bEnable, int32 LODIndex, float SkirtDepth);
 
 	/**
+	 * Store Landscape's re-import heightmap path relative to the project, as ImportLandscapeR16
+	 * does: an absolute one holds this machine's home folder, and the map is committed (the repo
+	 * is public). Marks the landscape modified if it changed. Returns false without a landscape.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Wilderness|Build")
+	static bool MakeLandscapeReimportPathRelative(ALandscape* Landscape);
+
+	/**
 	 * Connect output FromOutputName ("" for the first) of FromExpression to its material's
 	 * Displacement input (Nanite tessellation), which Python's MaterialProperty enum leaves out.
 	 */

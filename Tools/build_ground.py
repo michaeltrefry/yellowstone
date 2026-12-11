@@ -1042,6 +1042,9 @@ def assign(material):
     log(f"landscape material {material.get_name()} on {len(landscapes)} landscape(s), {len(proxies)} proxies")
     for ls in landscapes:
         enable_nanite(ls)
+        # Maps imported before WILD-8 stored the heightmap's absolute path (a home folder).
+        if not unreal.WildernessBuildLibrary.make_landscape_reimport_path_relative(ls):
+            raise RuntimeError(f"could not set the re-import path of {ls.get_actor_label()}")
 
 
 def enable_nanite(landscape):

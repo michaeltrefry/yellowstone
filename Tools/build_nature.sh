@@ -24,7 +24,10 @@ export NATURE_MAP=${NATURE_MAP:-/Game/Maps/Tetons}
 # The pines' impostors (WILD-23), if not baked yet; without them the far pines stay billboards.
 [[ ${NATURE_IMPOSTORS:-1} == 0 ]] || "$root/Tools/bake_impostors.sh" || echo "impostor bake failed; far pines stay billboards" >&2
 # Judge the run by the "Wilderness nature: saved" line; the editor's exit code is unreliable.
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
 "$editor" "$root/Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root/Tools/build_nature.py" \
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
     grep -E 'LogPython: Error|Wilderness (nature|streaming): |LogWildernessBuild|Traceback|Error: |^\s+File ' |
-    sed -E 's/^\[[^]]+\]\[[^]]+\]//' || true
+    sed -E 's/^\[[^]]+\]\[[^]]+\]//' | tee "$log" || true
+grep -q "Wilderness nature: saved $NATURE_MAP" "$log" || { echo "nature build FAILED" >&2; exit 1; }

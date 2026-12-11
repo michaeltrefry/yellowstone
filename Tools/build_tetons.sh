@@ -39,6 +39,5 @@ trap 'rm -f "$log"' EXIT
     sed -E 's/^\[[^]]+\]\[[^]]+\]//' | tee "$log" || true
 
 # The far forest's HLODs: built locally from the Fab meshes, never committed (WILD-7).
-if grep -q "Wilderness: built /Game/Maps/Tetons" "$log"; then
-    "$root/Tools/build_hlods.sh" || { echo "HLOD build FAILED" >&2; exit 1; }
-fi
+grep -q "Wilderness: built /Game/Maps/Tetons" "$log" || { echo "map build FAILED" >&2; exit 1; }
+"$root/Tools/build_hlods.sh" || { echo "HLOD build FAILED" >&2; exit 1; }

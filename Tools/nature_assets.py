@@ -18,7 +18,7 @@ TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nature_assets.
 # The kinds WILD-F1 places. The table must name every one, even before it is downloaded.
 REQUIRED_KINDS = (
     "grass", "wildflowers", "sagebrush",
-    "lodgepole_pine", "engelmann_spruce", "aspen",
+    "lodgepole_pine", "engelmann_spruce", "aspen", "aspen_young",
     "boulders", "scree", "cliff_rock",
     "terrain_grass", "terrain_dirt", "terrain_rock", "terrain_snow",
 )

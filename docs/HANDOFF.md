@@ -379,10 +379,15 @@ captures to `Saved/Impostors`. `NATURE_IMPOSTORS=0 Tools/build_nature.sh` (or
   stand bounds and density, rock tilt, upright trees, saplings, determinism; and, on the
   committed `SourceData/generated`, landmark heights within 10 m and lakes reading water).
 - **Committing a rebuilt map.** During a feature, rebuilt map binaries (`Content/Maps`,
-  `Content/__ExternalActors__`, `Content/__ExternalObjects__`, the terrain material and
-  lake assets) stay uncommitted: commit only code, tools, config and docs. The map is
-  rebuilt and committed once, in the feature's final commit (for the ground-cover feature,
-  WILD-8), so the LFS data is written once.
+  `Content/__ExternalActors__`, `Content/__ExternalObjects__`, the generated
+  `Content/Terrain` assets and the lake assets) stay uncommitted: commit only code, tools,
+  config and docs. The map is rebuilt and committed once, in the feature's final commit
+  (for the ground-cover feature, WILD-8), so the LFS data is written once. Stage by
+  explicit path, never `git add -A`, and include every generated `Content/Terrain` asset
+  the map references (`MI_TetonTerrain`, `M_TetonTerrain`, `T_GroundLayers`,
+  `T_GroundCover`, `T_TerrainDefault_Masks`, `Terrain/Grass/LGT_*`): without them a fresh
+  clone draws the landscape with the default checker and grows no grass. They hold only
+  paths to Fab assets, no Fab data. Built HLOD packages stay out (`check_fab.py`).
 
 ## Streaming and HLODs (WILD-7)
 
@@ -420,7 +425,7 @@ own packages and leave these out.
 reports every cell within 50 m of the spawn point loaded and activated
 (`AWildernessCharacter::IsWorldLoadedAround`, a `UWorldPartitionSubsystem::IsStreamingCompleted`
 query), then set on the ground; a `-ViewFrom` view waits the same way before it flies or
-drops. They log `Wilderness: spawn ...`, then `Wilderness: held at Z=... ground hit Z=...` (also
+drops. They log `Wilderness: spawn ...`, then `Wilderness: held at Z=..., ground hit (<actor>) ...; landing ...; settled at ...` (also
 after a map teleport) or `Wilderness: view ... ground hit Z=...` (`LogTemp`, Display). The check runs every 0.1 s. After 30 s (`-SpawnWaitTimeout=s`) it logs
 a warning, `... were not all activated after ...; falling back to the ground trace alone`,
 and sets the player on whatever ground the trace finds. To test that, give a radius past the

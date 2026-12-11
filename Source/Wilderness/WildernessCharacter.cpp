@@ -12,6 +12,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Application/SlateUser.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/Volume.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
@@ -686,9 +687,25 @@ double AWildernessCharacter::GroundBelow(const FVector& Location, FString& OutWh
 	FHitResult Hit;
 	// What blocks the player's capsule (the Pawn channel): terrain, rocks and trunks, but not the
 	// Water-plugin lakes' own collision, which a WorldStatic object query hits at the water surface.
+	// Blocking volumes (the map-edge walls, WILD-18) are looked through: they are not ground.
 	const UWorld* World = GetWorld();
 	if (!QueryIgnoringNature(Params, Hit, [&](const FCollisionQueryParams& P, FHitResult& H)
-		{ return World->LineTraceSingleByChannel(H, Top, Bottom, ECC_Pawn, P); }))
+		{
+			FCollisionQueryParams Q = P;
+			for (int32 Tries = 0; Tries < 8; ++Tries)
+			{
+				if (!World->LineTraceSingleByChannel(H, Top, Bottom, ECC_Pawn, Q))
+				{
+					return false;
+				}
+				if (!Cast<AVolume>(H.GetActor()))
+				{
+					return true;
+				}
+				Q.AddIgnoredActor(H.GetActor());
+			}
+			return false;
+		}))
 	{
 		return NAN;
 	}
@@ -857,7 +874,8 @@ FString AWildernessCharacter::ApplyLanding(const FLanding& Landing)
 void AWildernessCharacter::SettleOnGround()
 {
 	const FVector Loc = GetActorLocation();
-	const FVector2D XY = SettleTargetXY.Get(FVector2D(Loc));
+	// Clamped like a teleport target, so a sweep never runs down a map-edge wall's face (WILD-18).
+	const FVector2D XY = ClampToLandscape(SettleTargetXY.Get(FVector2D(Loc)));
 	FLanding Landing;
 	FString How;
 	// First the cells around where the player is expected to land (a teleport's landing or, after its trace

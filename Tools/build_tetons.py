@@ -18,6 +18,7 @@ PROJECT = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 GENERATED = os.path.join(PROJECT, "SourceData", "generated")
 sys.path.insert(0, os.path.join(PROJECT, "Tools"))
 import build_cloud_shadows  # noqa: E402
+import build_distant  # noqa: E402
 import build_ground  # noqa: E402
 import build_nature  # noqa: E402
 import streaming  # noqa: E402
@@ -47,7 +48,9 @@ def build_sky():
     light.set_editor_property("intensity", 10.0)
     light.set_editor_property("cast_cloud_shadows", True)
 
-    spawn(unreal.SkyAtmosphere, label="SkyAtmosphere")
+    atmosphere = spawn(unreal.SkyAtmosphere, label="SkyAtmosphere")
+    atmosphere.get_component_by_class(unreal.SkyAtmosphereComponent).set_editor_property(
+        "aerial_pespective_view_distance_scale", build_distant.AERIAL_PERSPECTIVE_SCALE)
     clouds = spawn(unreal.VolumetricCloud, label="Clouds")
     # Fewer self-shadow samples per cloud ray: about 2 ms less GPU time a frame with no
     # visible change (WILD-5, docs/HANDOFF.md "Frame rate").
@@ -61,8 +64,9 @@ def build_sky():
 
     fog = spawn(unreal.ExponentialHeightFog, (0, 0, 0), label="HeightFog")
     fog_comp = fog.get_component_by_class(unreal.ExponentialHeightFogComponent)
-    fog_comp.set_editor_property("fog_density", 0.0015)
-    fog_comp.set_editor_property("fog_height_falloff", 0.05)
+    # Density and height falloff: build_distant.set_fog sets them (FOG_DENSITY, FOG_HEIGHT_FALLOFF).
+    fog_comp.set_editor_property("fog_density", build_distant.FOG_DENSITY)
+    fog_comp.set_editor_property("fog_height_falloff", build_distant.FOG_HEIGHT_FALLOFF)
     fog_comp.set_editor_property("enable_volumetric_fog", True)
 
     post = spawn(unreal.PostProcessVolume, label="PostProcess")
@@ -119,6 +123,9 @@ def main():
     # The moving cloud shadows' materials (WILD-16); the game applies them to the sun.
     build_cloud_shadows.build()
     wilderness_plugin_water.build_lakes(meta)
+    # The terrain beyond the playable map, to the horizon, and the walls at its edge (WILD-18);
+    # Tools/distant_mesh.py wrote its mesh file (build_tetons.sh runs it).
+    build_distant.build(meta)
     place_player_start(meta)
     build_nature.build(landscape, meshes=nature_meshes)
     # Only the nature cells stream; the terrain (~260 MB of heightmap), lakes and sky stay

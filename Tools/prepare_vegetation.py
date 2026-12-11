@@ -97,6 +97,8 @@ CLASS_RULES = [
     # The game has no roads or buildings: developed and urban cells (all of their
     # EVT_PHYS values start "Developed") get the land around them instead.
     (FILL, "EVT_PHYS", r"^Developed", None),
+    # Likewise quarries and gravel pits (none on the playable map; some around it, WILD-24).
+    (FILL, "EVT_PHYS", r"^Quarries", None),
     ("water", "EVT_PHYS", r"Open Water", None),
     ("snow", "EVT_PHYS", r"Snow-Ice", None),
     ("bare_rock", "EVT_PHYS", r"Sparsely Vegetated|Barren", None),
@@ -270,8 +272,9 @@ def get_table():
         return {int(row["VALUE"]): row for row in csv.DictReader(fh)}
 
 
-def load_raster(path, box, shape):
-    """Read the GeoTIFF; fail unless it is exactly the EPSG:5070 cells we asked for."""
+def load_raster(path, box, shape, cell_m=SRC_CELL_M):
+    """Read the GeoTIFF; fail unless it is exactly the EPSG:5070 cells we asked for (cell_m
+    square cells; prepare_landcover.py reads a 90 m clip with it)."""
     img = Image.open(path)
     tags = img.tag_v2
     scale = tags.get(33550)  # ModelPixelScaleTag
@@ -296,8 +299,8 @@ def load_raster(path, box, shape):
     xmin, _, _, ymax = box
     if crs != 5070:
         raise RuntimeError(f"{bad} (ProjectedCSTypeGeoKey is {crs}, expected 5070)")
-    if abs(scale[0] - SRC_CELL_M) > 1e-6 or abs(scale[1] - SRC_CELL_M) > 1e-6:
-        raise RuntimeError(f"{bad} (cells are {scale[0]} x {scale[1]} m, expected {SRC_CELL_M})")
+    if abs(scale[0] - cell_m) > 1e-6 or abs(scale[1] - cell_m) > 1e-6:
+        raise RuntimeError(f"{bad} (cells are {scale[0]} x {scale[1]} m, expected {cell_m})")
     if abs(x0 - xmin) > 0.01 or abs(y0 - ymax) > 0.01:
         raise RuntimeError(f"{bad} (top-left corner ({x0}, {y0}), requested ({xmin}, {ymax}))")
     if data.shape != shape:
@@ -323,12 +326,13 @@ def classify_codes(table, codes):
     return lut
 
 
-def fill_from_neighbours(cls):
-    """Give every FILL_ID cell the most common land class in the FILL_WINDOW square around
-    it (ties: the lower class id), repeating until none is left. Returns the cell count."""
+def fill_from_neighbours(cls, window=FILL_WINDOW):
+    """Give every FILL_ID cell the most common land class in the window x window cell square
+    around it (ties: the lower class id), repeating until none is left. Returns the cell
+    count."""
     cls = cls.copy()
     candidates = [cid for cid, name, _ in CLASSES if name not in FILL_NEVER]
-    r = FILL_WINDOW // 2
+    r = window // 2
     todo = cls == FILL_ID
     total = int(todo.sum())
     while todo.any():
@@ -337,7 +341,7 @@ def fill_from_neighbours(cls):
         for cid in candidates:
             ii = np.pad(cls == cid, r).astype(np.int32).cumsum(0).cumsum(1)
             ii = np.pad(ii, ((1, 0), (1, 0)))
-            w = FILL_WINDOW
+            w = window
             count = ii[w:, w:] - ii[:-w, w:] - ii[w:, :-w] + ii[:-w, :-w]
             better = count > best
             best[better] = count[better]

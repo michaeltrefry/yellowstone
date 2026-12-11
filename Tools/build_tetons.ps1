@@ -27,9 +27,14 @@ foreach ($p in @(
     if (Test-Path $p) { Remove-Item -Recurse -Force $p }
 }
 
-# Forests and rocks: where each one goes is computed first, in plain Python (numpy, Pillow).
 $python = Join-Path $root 'Tools\.venv\Scripts\python.exe'
 if (-not (Test-Path $python)) { $python = 'python' }
+# The distant terrain's mesh around the map (WILD-18), from the committed height grids and
+# land cover, and the ground cover past the edge (WILD-24).
+& $python "$root\Tools\distant_mesh.py"
+if ($LASTEXITCODE -ne 0) { throw "distant_mesh.py failed" }
+# Forests and rocks: where each one goes is computed first, in plain Python (numpy, Pillow);
+# past the edge they stand on the distant mesh, so this comes after it.
 & $python "$root\Tools\nature_placement.py"
 if ($LASTEXITCODE -ne 0) { throw "nature_placement.py failed" }
 # The ground maps for the terrain material and its grass (WILD-5). The snow textures come
@@ -65,7 +70,7 @@ if ($env:NATURE_IMPOSTORS -ne '0') {
 $built = $false
 & $editor "$root\Wilderness.uproject" /Game/Maps/Wilderness "-ExecutePythonScript=$root\Tools\build_tetons.py" `
     -unattended -nosplash -stdout -FullStdOutLogOutput 2>&1 |
-    Select-String -Pattern 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness ground: |Wilderness streaming: |LogWildernessBuild|Traceback|Error: ' |
+    Select-String -Pattern 'LogPython: Error|Wilderness: |Wilderness nature: |Wilderness ground: |Wilderness streaming: |Wilderness distant: |LogWildernessBuild|Traceback|Error: ' |
     ForEach-Object {
         $line = $_.Line -replace '^\[[^\]]+\]\[[^\]]+\]', ''
         if ($line -match 'Wilderness: built /Game/Maps/Tetons') { $built = $true }

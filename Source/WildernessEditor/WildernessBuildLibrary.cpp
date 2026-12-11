@@ -1,6 +1,9 @@
 ﻿#include "WildernessBuildLibrary.h"
 
 #include "ActorFactories/ActorFactory.h"
+#include "Builders/CubeBuilder.h"
+#include "Engine/BlockingVolume.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "CompGeom/PolygonTriangulation.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
@@ -20,10 +23,12 @@
 #include "LandscapeSubsystem.h"
 #include "MaterialEditingLibrary.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "StaticMeshAttributes.h"
 #include "WaterBodyComponent.h"
 #include "WaterBodyLakeActor.h"
 #include "WaterSplineComponent.h"
+#include "WildernessEdgeCover.h"
 #include "WildernessLake.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/HLOD/HLODLayer.h"
@@ -38,6 +43,34 @@ namespace
 	{
 		return GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
 	}
+
+	/** Path relative to the project folder (unchanged if it is relative already or elsewhere). */
+	FString ProjectRelative(const FString& Path)
+	{
+		if (FPaths::IsRelative(Path))
+		{
+			return Path;
+		}
+		FString Relative = Path;
+		const FString Project = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
+		return FPaths::MakePathRelativeTo(Relative, *Project) ? Relative : Path;
+	}
+}
+
+bool UWildernessBuildLibrary::MakeLandscapeReimportPathRelative(ALandscape* Landscape)
+{
+	if (!Landscape)
+	{
+		return false;
+	}
+	const FString Relative = ProjectRelative(Landscape->ReimportHeightmapFilePath);
+	if (Relative != Landscape->ReimportHeightmapFilePath)
+	{
+		Landscape->Modify();
+		Landscape->ReimportHeightmapFilePath = Relative;
+		UE_LOG(LogWildernessBuild, Display, TEXT("Landscape re-import path: %s"), *Relative);
+	}
+	return true;
 }
 
 ALandscape* UWildernessBuildLibrary::ImportLandscapeR16(const FString& HeightmapPath, int32 Verts,
@@ -94,7 +127,7 @@ ALandscape* UWildernessBuildLibrary::ImportLandscapeR16(const FString& Heightmap
 	}
 
 	Landscape->Import(FGuid::NewGuid(), 0, 0, Verts - 1, Verts - 1, SectionsPerComponent, QuadsPerSection,
-		HeightData, *HeightmapPath, LayerData, ELandscapeImportAlphamapType::Additive,
+		HeightData, *ProjectRelative(HeightmapPath), LayerData, ELandscapeImportAlphamapType::Additive,
 		TArrayView<const FLandscapeLayer>());
 
 	ULandscapeInfo* Info = Landscape->GetLandscapeInfo();
@@ -132,7 +165,7 @@ ALandscape* UWildernessBuildLibrary::ImportLandscapeR16(const FString& Heightmap
 	return Landscape;
 }
 
-int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bEnable, int32 LODIndex)
+int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bEnable, int32 LODIndex, float SkirtDepth)
 {
 	UWorld* World = Landscape ? Landscape->GetWorld() : nullptr;
 	ULandscapeInfo* Info = Landscape ? Landscape->GetLandscapeInfo() : nullptr;
@@ -168,6 +201,8 @@ int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bE
 		return 0;
 	}
 
+	Landscape->EnableNaniteSkirts(SkirtDepth > 0.f, FMath::Max(SkirtDepth, 0.f), /*bInShouldDirtyPackage=*/true);
+
 	TArray<ALandscapeProxy*> Roots = {Landscape};
 	// Builds only the proxies whose Nanite mesh is missing or out of date.
 	Subsystem->BuildNanite(UE::Landscape::EBuildFlags::WriteFinalLog, Roots);
@@ -175,11 +210,20 @@ int32 UWildernessBuildLibrary::SetLandscapeNanite(ALandscape* Landscape, bool bE
 	int32 NumUpToDate = 0;
 	Info->ForEachLandscapeProxy([&](ALandscapeProxy* Proxy)
 	{
-		NumUpToDate += (Proxy->HasNaniteComponents() && Proxy->IsNaniteMeshUpToDate()) ? 1 : 0;
+		// A proxy with no landscape components (the parent ALandscape of a streamed map) has
+		// nothing to build.
+		const bool bUpToDate = Proxy->LandscapeComponents.Num() == 0
+			|| (Proxy->HasNaniteComponents() && Proxy->IsNaniteMeshUpToDate());
+		NumUpToDate += bUpToDate ? 1 : 0;
+		if (!bUpToDate)
+		{
+			UE_LOG(LogWildernessBuild, Warning, TEXT("SetLandscapeNanite: %s (%s) has %s"), *Proxy->GetActorNameOrLabel(),
+				*Proxy->GetClass()->GetName(), Proxy->HasNaniteComponents() ? TEXT("an out-of-date Nanite mesh") : TEXT("no Nanite mesh"));
+		}
 		return true;
 	});
-	UE_LOG(LogWildernessBuild, Display, TEXT("Nanite on (LOD %d): %d of %d landscape proxies have an up-to-date Nanite mesh"),
-		LODIndex, NumUpToDate, NumProxies);
+	UE_LOG(LogWildernessBuild, Display, TEXT("Nanite on (LOD %d, skirt depth %.2f): %d of %d landscape proxies have an up-to-date Nanite mesh"),
+		LODIndex, SkirtDepth, NumUpToDate, NumProxies);
 	if (NumUpToDate < NumProxies)
 	{
 		// A proxy without a Nanite mesh renders as the old landscape: no relief, different LOD.
@@ -732,6 +776,249 @@ UWildernessNatureCollision* UWildernessBuildLibrary::AddNatureCollision(AActor* 
 	Actor->AddInstanceComponent(Component);
 	Component->RegisterComponent();
 	return Component;
+}
+
+UStaticMesh* UWildernessBuildLibrary::BuildDistantTerrainMesh(const FString& MeshFile, const FString& PackageName,
+	UMaterialInterface* Material)
+{
+	TArray64<uint8> Data;
+	if (!FFileHelper::LoadFileToArray(Data, *MeshFile))
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("Could not read %s"), *MeshFile);
+		return nullptr;
+	}
+	// WDM2: magic, vertex count, triangle count; per vertex position (3 floats, cm), normal (3 floats),
+	// 8 bytes (grass, dirt, rock, snow weights, forest share, lake share, grass cover, sage cover; 0-255); then
+	// triangles (3 uint32). See Tools/distant_mesh.py.
+	constexpr int64 HeaderSize = 12;
+	constexpr int64 VertexSize = 12 + 12 + 8;
+	if (Data.Num() < HeaderSize || FMemory::Memcmp(Data.GetData(), "WDM2", 4) != 0)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s is not a distant mesh file (WDM2)"), *MeshFile);
+		return nullptr;
+	}
+	uint32 NumVerts = 0, NumTris = 0;
+	FMemory::Memcpy(&NumVerts, Data.GetData() + 4, 4);
+	FMemory::Memcpy(&NumTris, Data.GetData() + 8, 4);
+	if (Data.Num() != HeaderSize + int64(NumVerts) * VertexSize + int64(NumTris) * 12 || NumVerts < 3 || NumTris < 1)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s: %u vertices and %u triangles do not match its %lld bytes"),
+			*MeshFile, NumVerts, NumTris, Data.Num());
+		return nullptr;
+	}
+	const uint8* VertexData = Data.GetData() + HeaderSize;
+	const uint8* TriData = VertexData + int64(NumVerts) * VertexSize;
+
+	FMeshDescription Mesh;
+	FStaticMeshAttributes Attributes(Mesh);
+	Attributes.Register();
+	TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+	TVertexInstanceAttributesRef<FVector3f> Normals = Attributes.GetVertexInstanceNormals();
+	TVertexInstanceAttributesRef<FVector3f> Tangents = Attributes.GetVertexInstanceTangents();
+	TVertexInstanceAttributesRef<float> BinormalSigns = Attributes.GetVertexInstanceBinormalSigns();
+	TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+	UVs.SetNumChannels(4);
+	Mesh.ReserveNewVertices(NumVerts);
+	Mesh.ReserveNewVertexInstances(NumVerts);
+	Mesh.ReserveNewTriangles(NumTris);
+	Mesh.ReserveNewEdges(int32(NumTris) * 3 / 2 + NumVerts);
+	const FPolygonGroupID Group = Mesh.CreatePolygonGroup();
+	Attributes.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Terrain");
+
+	// One vertex instance per vertex: every triangle at a vertex shares its normal and UVs.
+	TArray<FVertexInstanceID> Instances;
+	Instances.SetNumUninitialized(NumVerts);
+	for (uint32 i = 0; i < NumVerts; ++i)
+	{
+		const uint8* V = VertexData + int64(i) * VertexSize;
+		float P[3], N[3];
+		FMemory::Memcpy(P, V, 12);
+		FMemory::Memcpy(N, V + 12, 12);
+		const uint8* G = V + 24;
+		const FVertexID Vertex = Mesh.CreateVertex();
+		Positions[Vertex] = FVector3f(P[0], P[1], P[2]);
+		const FVertexInstanceID Instance = Mesh.CreateVertexInstance(Vertex);
+		const FVector3f Normal = FVector3f(N[0], N[1], N[2]).GetSafeNormal(UE_SMALL_NUMBER, FVector3f::UnitZ());
+		Normals[Instance] = Normal;
+		// Any tangent across the normal; the material uses no normal map.
+		Tangents[Instance] = (FVector3f::UnitX() - Normal * Normal.X).GetSafeNormal(UE_SMALL_NUMBER, FVector3f::UnitY());
+		BinormalSigns[Instance] = 1.f;
+		// What the ground is made of goes in UV channels, not vertex colours: those are stored as sRGB
+		// bytes, which the material would read back unconverted. Nanite keeps only 4 UV channels.
+		// UV 0: grass and sagebrush cover (WILD-24); UV 1: lake share, forest share; UV 2: grass, dirt;
+		// UV 3: rock, snow.
+		UVs.Set(Instance, 0, FVector2f(G[6] / 255.f, G[7] / 255.f));
+		UVs.Set(Instance, 1, FVector2f(G[5] / 255.f, G[4] / 255.f));
+		UVs.Set(Instance, 2, FVector2f(G[0] / 255.f, G[1] / 255.f));
+		UVs.Set(Instance, 3, FVector2f(G[2] / 255.f, G[3] / 255.f));
+		Instances[i] = Instance;
+	}
+	for (uint32 t = 0; t < NumTris; ++t)
+	{
+		uint32 Idx[3];
+		FMemory::Memcpy(Idx, TriData + int64(t) * 12, 12);
+		if (Idx[0] >= NumVerts || Idx[1] >= NumVerts || Idx[2] >= NumVerts)
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("%s: triangle %u uses a vertex past %u"), *MeshFile, t, NumVerts);
+			return nullptr;
+		}
+		Mesh.CreateTriangle(Group, { Instances[Idx[0]], Instances[Idx[1]], Instances[Idx[2]] });
+	}
+
+	const FString AssetName = FPackageName::GetLongPackageAssetName(PackageName);
+	UPackage* Package = CreatePackage(*PackageName);
+	Package->FullyLoad();
+	UStaticMesh* StaticMesh = FindObject<UStaticMesh>(Package, *AssetName);
+	const bool bNew = StaticMesh == nullptr;
+	if (bNew)
+	{
+		StaticMesh = NewObject<UStaticMesh>(Package, *AssetName, RF_Public | RF_Standalone | RF_Transactional);
+	}
+	StaticMesh->Modify();
+	StaticMesh->GetStaticMaterials().Reset();
+	StaticMesh->GetStaticMaterials().Add(FStaticMaterial(Material, TEXT("Terrain"), TEXT("Terrain")));
+	StaticMesh->SetNumSourceModels(1);
+	FStaticMeshSourceModel& Source = StaticMesh->GetSourceModel(0);
+	Source.BuildSettings.bRecomputeNormals = false;
+	Source.BuildSettings.bRecomputeTangents = false;
+	Source.BuildSettings.bGenerateLightmapUVs = false;
+	Source.BuildSettings.bBuildReversedIndexBuffer = false;
+	Source.BuildSettings.bRemoveDegenerates = false;
+	// Distances up to 100 km: keep the UVs (lake share) and positions exact enough.
+	Source.BuildSettings.bUseFullPrecisionUVs = true;
+	Source.BuildSettings.DistanceFieldResolutionScale = 0.f;
+	StaticMesh->bGenerateMeshDistanceField = false;
+	FMeshNaniteSettings Nanite = StaticMesh->GetNaniteSettings();
+	Nanite.bEnabled = true;
+	// 1 cm position steps (2^-0 cm): the rim must meet the landscape's edge to the centimetre.
+	Nanite.PositionPrecision = 0;
+	StaticMesh->SetNaniteSettings(Nanite);
+	StaticMesh->CreateMeshDescription(0, MoveTemp(Mesh));
+	StaticMesh->CommitMeshDescription(0);
+	// No collision at all: simple-as-complex with no simple shapes cooks no triangle mesh.
+	StaticMesh->CreateBodySetup();
+	if (UBodySetup* Body = StaticMesh->GetBodySetup())
+	{
+		Body->RemoveSimpleCollision();
+		Body->CollisionTraceFlag = CTF_UseSimpleAsComplex;
+	}
+	StaticMesh->Build(false);
+	StaticMesh->PostEditChange();
+	StaticMesh->MarkPackageDirty();
+	if (bNew)
+	{
+		FAssetRegistryModule::AssetCreated(StaticMesh);
+	}
+	const FBox Bounds = StaticMesh->GetBoundingBox();
+	UE_LOG(LogWildernessBuild, Display, TEXT("Distant terrain %s: %u vertices, %u triangles, bounds %s (%s)"),
+		*PackageName, NumVerts, NumTris, *Bounds.ToString(), bNew ? TEXT("new") : TEXT("rebuilt"));
+	return StaticMesh;
+}
+
+UWildernessEdgeCoverData* UWildernessBuildLibrary::BuildEdgeCoverData(const FString& File, const FString& PackageName)
+{
+	TArray64<uint8> Bytes;
+	if (!FFileHelper::LoadFileToArray(Bytes, *File))
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("Could not read %s"), *File);
+		return nullptr;
+	}
+	// WEC1: magic, half width, band width, step (cm, float32), strip count (uint32); per strip origin x, y
+	// (cm, float32), nx, ny (uint32), heights (ny * nx float32, cm), cover (ny * nx * 3 bytes).
+	int64 Off = 0;
+	auto Read = [&Bytes, &Off](void* Out, int64 Size)
+	{
+		if (Off + Size > Bytes.Num())
+		{
+			return false;
+		}
+		FMemory::Memcpy(Out, Bytes.GetData() + Off, Size);
+		Off += Size;
+		return true;
+	};
+	char Magic[4];
+	float Half = 0.f, Width = 0.f, Step = 0.f;
+	uint32 Count = 0;
+	if (!Read(Magic, 4) || FMemory::Memcmp(Magic, "WEC1", 4) != 0 || !Read(&Half, 4) || !Read(&Width, 4)
+		|| !Read(&Step, 4) || !Read(&Count, 4) || Count != 4)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s is not an edge cover file (WEC1, 4 strips)"), *File);
+		return nullptr;
+	}
+	TArray<FWildernessEdgeCoverStrip> Strips;
+	for (uint32 S = 0; S < Count; ++S)
+	{
+		FWildernessEdgeCoverStrip& Strip = Strips.AddDefaulted_GetRef();
+		uint32 NX = 0, NY = 0;
+		if (!Read(&Strip.Origin.X, 4) || !Read(&Strip.Origin.Y, 4) || !Read(&NX, 4) || !Read(&NY, 4)
+			|| NX < 2 || NY < 2 || int64(NX) * NY > (int64(1) << 26))
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("%s: bad strip %u"), *File, S);
+			return nullptr;
+		}
+		Strip.NX = int32(NX);
+		Strip.NY = int32(NY);
+		Strip.Heights.SetNumUninitialized(int32(NX * NY));
+		Strip.Cover.SetNumUninitialized(int32(NX * NY * 3));
+		if (!Read(Strip.Heights.GetData(), int64(NX) * NY * 4) || !Read(Strip.Cover.GetData(), int64(NX) * NY * 3))
+		{
+			UE_LOG(LogWildernessBuild, Error, TEXT("%s: strip %u is cut short"), *File, S);
+			return nullptr;
+		}
+	}
+	if (Off != Bytes.Num())
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("%s: %lld bytes left over"), *File, Bytes.Num() - Off);
+		return nullptr;
+	}
+
+	const FString AssetName = FPackageName::GetLongPackageAssetName(PackageName);
+	UPackage* Package = CreatePackage(*PackageName);
+	Package->FullyLoad();
+	UWildernessEdgeCoverData* Asset = FindObject<UWildernessEdgeCoverData>(Package, *AssetName);
+	const bool bNew = Asset == nullptr;
+	if (bNew)
+	{
+		Asset = NewObject<UWildernessEdgeCoverData>(Package, *AssetName, RF_Public | RF_Standalone | RF_Transactional);
+	}
+	Asset->Modify();
+	Asset->HalfWidth = Half;
+	Asset->Width = Width;
+	Asset->Step = Step;
+	Asset->Strips = MoveTemp(Strips);
+	Asset->MarkPackageDirty();
+	if (bNew)
+	{
+		FAssetRegistryModule::AssetCreated(Asset);
+	}
+	UE_LOG(LogWildernessBuild, Display, TEXT("Edge cover %s: half width %.0f m, band %.0f m, step %.1f m (%s)"),
+		*PackageName, Half / 100.f, Width / 100.f, Step / 100.f, bNew ? TEXT("new") : TEXT("rebuilt"));
+	return Asset;
+}
+
+AActor* UWildernessBuildLibrary::SpawnBlockingBox(const FString& Label, FVector Min, FVector Max)
+{
+	UWorld* World = EditorWorld();
+	if (!World)
+	{
+		UE_LOG(LogWildernessBuild, Error, TEXT("No editor world"));
+		return nullptr;
+	}
+	const FBox Box(Min.ComponentMin(Max), Min.ComponentMax(Max));
+	ABlockingVolume* Volume = World->SpawnActor<ABlockingVolume>(Box.GetCenter(), FRotator::ZeroRotator);
+	if (!Volume)
+	{
+		return nullptr;
+	}
+	UCubeBuilder* Builder = NewObject<UCubeBuilder>();
+	const FVector Size = Box.GetSize();
+	Builder->X = Size.X;
+	Builder->Y = Size.Y;
+	Builder->Z = Size.Z;
+	UActorFactory::CreateBrushForVolumeActor(Volume, Builder);
+	Volume->SetActorLabel(Label);
+	Volume->MarkPackageDirty();
+	return Volume;
 }
 
 void UWildernessBuildLibrary::QuitEditorNow()

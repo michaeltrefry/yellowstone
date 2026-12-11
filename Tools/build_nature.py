@@ -28,6 +28,13 @@ editor side turns each record into a mesh instance:
   and each cell gets a UWildernessNatureCollision that turns a group off at BeginPlay
   if its mesh did not load (a checkout without the Fab packs: no invisible walls).
 
+- Past the edge (WILD-24) the trees and rocks of Saved/Nature/placement_band.bin stand on
+  the distant terrain mesh at their recorded height (no landscape there), in cells
+  "NatureEdge_<row>_<col>" on the same grid, which stream and get HLODs like the rest. They
+  need only what can be seen from inside the map: no colliders (the player cannot get
+  there), near trees only within BAND_NEAR_M of the edge (the switch to the impostor or
+  billboard, NEAR_END_M), billboard bands and cards within their own end distance.
+
 Run on its own to rebuild only the nature of a map (keeps terrain, sky and lakes):
     NATURE_MAP=/Game/Maps/Tetons Tools/build_nature.sh
 build_tetons.py calls build() at the end of a full rebuild.
@@ -102,6 +109,13 @@ KIND_SETTINGS = {
 
 FIELDS = ("x", "y", "qx", "qy", "qz", "qw", "scale", "sink", "variant", "role")
 NF = len(FIELDS)
+# Past the edge: one more field, the ground height (world cm) on the distant mesh.
+BAND_FIELDS = FIELDS + ("z",)
+# Half the playable map's width (cm): the band starts there.
+EDGE_HALF_CM = -MAP_ORIGIN_CM
+# How far past the edge (m) each group past the edge can be seen from inside the map: its
+# end draw distance (configure).
+BAND_NEAR_M = NEAR_END_M
 
 
 def log(msg):
@@ -228,24 +242,49 @@ def instancing_materials(asset):
     return out
 
 
-def read_placement():
-    with open(os.path.join(PLACEMENT, "placement.json"), encoding="utf-8") as fh:
+def read_placement(stem="placement", fields=FIELDS):
+    with open(os.path.join(PLACEMENT, f"{stem}.json"), encoding="utf-8") as fh:
         meta = json.load(fh)
-    if tuple(meta["fields"]) != FIELDS:
-        raise RuntimeError(f"placement.bin has fields {meta['fields']}; rerun Tools/nature_placement.py")
+    if tuple(meta["fields"]) != fields:
+        raise RuntimeError(f"{stem}.bin has fields {meta['fields']}; rerun Tools/nature_placement.py")
+    nf = len(fields)
     data = array.array("f")
-    with open(os.path.join(PLACEMENT, "placement.bin"), "rb") as fh:
+    with open(os.path.join(PLACEMENT, f"{stem}.bin"), "rb") as fh:
         data.frombytes(fh.read())
     if sys.byteorder != "little":
         data.byteswap()
     out, start = {}, 0
     for kind in meta["kinds"]:
         n = kind["count"]
-        out[kind["name"]] = data[start * NF:(start + n) * NF]
+        out[kind["name"]] = data[start * nf:(start + n) * nf]
         start += n
-    if start * NF != len(data):
-        raise RuntimeError("placement.bin does not match placement.json; rerun Tools/nature_placement.py")
+    if start * nf != len(data):
+        raise RuntimeError(f"{stem}.bin does not match {stem}.json; rerun Tools/nature_placement.py")
     return out
+
+
+def read_band_placement():
+    """placement_band.bin, or {} if nature_placement.py wrote none (an older run)."""
+    if not os.path.isfile(os.path.join(PLACEMENT, "placement_band.json")):
+        log("no Saved/Nature/placement_band.bin: nothing past the edge (rerun Tools/nature_placement.py)")
+        return {}
+    return read_placement("placement_band", BAND_FIELDS)
+
+
+def band_sees(what, settings, d_m, has_far=True):
+    """Whether a group past the edge, d_m past it, can be seen from inside the map (has_far:
+    the kind has far meshes, so its near trees stop at NEAR_END_M)."""
+    if what == "collider":
+        return False
+    if what == "near" and "trunk_cm" in settings and has_far:
+        return d_m < BAND_NEAR_M
+    if what == "sapling":
+        return d_m < SAPLING_END_M
+    if what == "band":
+        return d_m < TOP_CARD_M
+    if what == "cards":
+        return d_m < IMPOSTOR_START_M
+    return True
 
 
 def rotate(q, v):
@@ -347,24 +386,28 @@ def cell_of(x, y):
     return int((y - MAP_ORIGIN_CM) // (CELL_M * 100)), int((x - MAP_ORIGIN_CM) // (CELL_M * 100))
 
 
-def gather(placement, meshes, region):
+def gather(placement, meshes, region, band=False):
     """{cell: {("near" | "sapling" | "band" | "far" | "mid" | "cards" | "impostor" | "collider",
     mesh path): [transforms]}} (a collider group holds the colliders of that near mesh's
     instances; a band group the same billboards as the far group, drawn nearer without their
     top card; where the near mesh has an impostor, the impostor group replaces the far one,
     with the near mesh's own transforms, and the cards group the band, drawn only up to
     IMPOSTOR_START_M), the number of instances of each kind, and
-    {(cell, mesh path): [ground point of each collider]}."""
+    {(cell, mesh path): [ground point of each collider]}. band: records past the edge
+    (BAND_FIELDS), whose Z is their own and whose groups only what band_sees keeps."""
     cells = {}
     counts = {}
     ground_at = {}
     for name, (full, small, far) in meshes.kinds.items():
         rec = placement.get(name, [])
         settings = KIND_SETTINGS[name]
-        n = len(rec) // NF
+        nf = len(BAND_FIELDS) if band else NF
+        n = len(rec) // nf
         placed = 0
         for i in range(n):
-            x, y, qx, qy, qz, qw, s, sink, variant, role = rec[i * NF:(i + 1) * NF]
+            x, y, qx, qy, qz, qw, s, sink, variant, role = rec[i * nf:i * nf + NF]
+            ground = rec[i * nf + NF] if band else 0.0
+            d_m = (max(abs(x), abs(y)) - EDGE_HALF_CM) / 100.0
             if region and not (region[0] <= x < region[1] and region[2] <= y < region[3]):
                 continue
             pool = full if role == 0 else small
@@ -372,9 +415,12 @@ def gather(placement, meshes, region):
                 continue
             mesh = pool[min(int(variant * len(pool)), len(pool) - 1)]
             q = (qx, qy, qz, qw)
-            z = -sink * mesh.height * s
+            z = ground - sink * mesh.height * s
             groups = cells.setdefault(cell_of(x, y), {})
-            groups.setdefault(("sapling" if role and "trunk_cm" in settings else "near", mesh.path), []).append(transform((x, y, z), q, (s, s, s)))
+            sees = (lambda what: band_sees(what, settings, d_m, bool(far))) if band else (lambda what: True)  # noqa: E731
+            what = "sapling" if role and "trunk_cm" in settings else "near"
+            if sees(what):
+                groups.setdefault((what, mesh.path), []).append(transform((x, y, z), q, (s, s, s)))
             placed += 1
             if far and role == 0:
                 f = min(far, key=lambda m: abs(m.height - mesh.height))
@@ -382,23 +428,24 @@ def gather(placement, meshes, region):
                 t = transform((x, y, z), q, (fs, fs, fs))
                 imp = getattr(meshes, "impostors", {}).get(mesh.path)
                 if imp is not None:
-                    if f.top_slot is not None and IMPOSTOR_START_M > BILLBOARD_START_M:
+                    if f.top_slot is not None and IMPOSTOR_START_M > BILLBOARD_START_M and sees("cards"):
                         groups.setdefault(("cards", f.path), []).append(t)
                     groups.setdefault(("impostor", imp.path), []).append(transform((x, y, z), q, (s, s, s)))
                 else:
-                    if f.top_slot is not None:
+                    if f.top_slot is not None and sees("band"):
                         groups.setdefault(("band", f.path), []).append(t)
                     # Past FAR_THIN_M only every few billboards still draws (a fixed pick by position).
                     what = "far" if thin_keep(x, y) else "mid"
                     groups.setdefault((what, f.path), []).append(t)
-            if role == 0 and meshes.table[name]["collision"]:
+            if role == 0 and meshes.table[name]["collision"] and sees("collider"):
                 # One collider component per visual mesh, so it can be paired with that
                 # mesh's component (see UWildernessNatureCollision).
                 groups.setdefault(("collider", mesh.path), []).append(collider(meshes.collider, settings, mesh, x, y, z, q, s))
                 # Snapped to the ground under the tree or rock, not under the collider's centre.
                 ground_at.setdefault((cell_of(x, y), mesh.path), []).append(unreal.Vector2D(x, y))
         counts[name] = placed
-    return cells, counts, ground_at
+    # Groups emptied by band_sees leave no empty cell behind.
+    return {k: v for k, v in cells.items() if v}, counts, ground_at
 
 
 def thin_keep(x, y):
@@ -541,11 +588,15 @@ def build(landscape, region=None, meshes=None):
         return {}
 
     cells, counts, ground_at = gather(read_placement(), meshes, region)
+    band_cells, band_counts, _ = gather(read_band_placement(), meshes, region, band=True)
     lib = unreal.WildernessBuildLibrary
     components = 0
-    for (row, col), groups in sorted(cells.items()):
+    every = [(key, groups, False) for key, groups in sorted(cells.items())]
+    every += [(key, groups, True) for key, groups in sorted(band_cells.items())]
+    for (row, col), groups, past_edge in every:
         centre = (MAP_ORIGIN_CM + (col + 0.5) * CELL_M * 100, MAP_ORIGIN_CM + (row + 0.5) * CELL_M * 100, 0.0)
-        actor = lib.spawn_empty_actor(f"Nature_{row:02d}_{col:02d}", unreal.Vector(*centre))
+        label = f"NatureEdge_{row}_{col}" if past_edge else f"Nature_{row:02d}_{col:02d}"
+        actor = lib.spawn_empty_actor(label, unreal.Vector(*centre))
         actor.set_folder_path(FOLDER)
         actor.tags = [TAG]
         made = {}
@@ -554,7 +605,8 @@ def build(landscape, region=None, meshes=None):
             if what == "collider":
                 info = meshes.collider
             at = ground_at[((row, col), key)] if what == "collider" else []
-            comp = lib.add_mesh_instances(actor, info.asset, transforms, landscape, at)
+            # Past the edge each transform carries its own ground height.
+            comp = lib.add_mesh_instances(actor, info.asset, transforms, None if past_edge else landscape, at)
             if comp is None:
                 raise RuntimeError(f"could not add instances of {key}")
             configure(comp, what, KIND_SETTINGS[name], info, bool(meshes.kinds[name][2]))
@@ -567,8 +619,8 @@ def build(landscape, region=None, meshes=None):
         if pairs and lib.add_nature_collision(actor, pairs) is None:
             raise RuntimeError(f"could not add the collision guard to cell {row}, {col}")
     for name, n in counts.items():
-        log(f"{name}: {n} instances")
-    log(f"{len(cells)} cells, {components} components")
+        log(f"{name}: {n} instances, {band_counts.get(name, 0)} past the edge")
+    log(f"{len(cells)} cells and {len(band_cells)} past the edge, {components} components")
     return counts
 
 

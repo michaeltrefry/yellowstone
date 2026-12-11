@@ -6,7 +6,8 @@
 #   NATURE_REGION=xmin,xmax,ymin,ymax (cm)       only that part of the map (quick tests)
 #   NATURE_KINDS=lodgepole_pine,boulders          only those kinds (quick tests)
 #   NATURE_IMPOSTORS=0                           far pines as billboards, not impostors (A/B tests)
-# Runs Tools/nature_placement.py (python3 with numpy and Pillow), then Tools/build_nature.py
+# Runs Tools/nature_placement.py (python3 with numpy and Pillow; the trees past the edge stand on
+# Saved/Distant/distant_mesh.bin, so run Tools/build_distant.sh first after changing it), then Tools/build_nature.py
 # in an unattended editor started on the small Wilderness map (build_nature.py loads the meshes,
 # then the map). Rendering stays on (the map holds a landscape;
 # see the -nullrhi trap in docs/HANDOFF.md).

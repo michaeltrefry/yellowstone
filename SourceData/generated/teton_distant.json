@@ -1,0 +1,65 @@
+{
+ "source": "usgs_3dep_200km_100m.tif",
+ "source_url": "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage?bbox=-111.97262,42.89998,-109.48738,44.70002&bboxSR=4269&imageSR=4269&size=2000,2000&format=tiff&pixelType=F32&noDataInterpretation=esriNoDataMatchAny&interpolation=RSP_BilinearInterpolation&f=image",
+ "source_extent_lon_lat": [
+  -111.97262,
+  42.55738,
+  -109.48738,
+  45.04262
+ ],
+ "source_cell_deg": [
+  0.0012426200000000022,
+  0.0012426200000000022
+ ],
+ "requested_bbox_lon_lat": [
+  -111.97262,
+  42.89998,
+  -109.48738,
+  44.70002
+ ],
+ "center_lat": 43.8,
+ "center_lon": -110.73,
+ "projection": "prepare_terrain.latlon_to_local: x = (lon - center_lon) * m_lon, y = (center_lat - lat) * m_lat",
+ "height_base_m": 1000.0,
+ "height_step_m": 0.05,
+ "check_against_playable": {
+  "median_abs_m": 3.86,
+  "p95_abs_m": 35.94,
+  "best_offset_cells": [
+   0,
+   0
+  ]
+ },
+ "levels": [
+  {
+   "cell_m": 100.0,
+   "n": 513,
+   "half_m": 25600.0,
+   "heights": "teton_distant_100m.png",
+   "water": "teton_distant_100m_water.png",
+   "min_m": 1858.67,
+   "max_m": 4117.99,
+   "water_share": 0.0214
+  },
+  {
+   "cell_m": 200.0,
+   "n": 513,
+   "half_m": 51200.0,
+   "heights": "teton_distant_200m.png",
+   "water": "teton_distant_200m_water.png",
+   "min_m": 1605.22,
+   "max_m": 4037.51,
+   "water_share": 0.0055
+  },
+  {
+   "cell_m": 400.0,
+   "n": 499,
+   "half_m": 99600.0,
+   "heights": "teton_distant_400m.png",
+   "water": "teton_distant_400m_water.png",
+   "min_m": 1432.28,
+   "max_m": 4034.84,
+   "water_share": 0.012
+  }
+ ]
+}

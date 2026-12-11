@@ -40,6 +40,7 @@ implements the same techniques itself.
 import json
 import math
 import os
+import re
 import sys
 
 import unreal
@@ -96,6 +97,12 @@ COLOUR_MATCH = 1.0
 # landscape packages about twice as large as LOD 1 (an estimated 2.6 GB more for the Tetons
 # map; LOD 1 added 0.7 GB).
 NANITE_LOD = 1
+# Skirts on the landscape's Nanite meshes (UWildernessBuildLibrary::SetLandscapeNanite):
+# each streaming proxy's mesh is simplified on its own, and from afar hairline cracks open
+# along the 1270 m proxy borders. Before WILD-18 the height fog painted the sky behind
+# them in the ground's haze colour; with the fog cut off past the distant terrain they
+# showed as dotted lines of sky. In ALandscape::EnableNaniteSkirts' units.
+NANITE_SKIRT_DEPTH = 1.0
 RELIEF_CM = {"grass": 3.0, "dirt": 5.0, "rock": 8.0, "snow": 2.0}
 # Each layer's texture height is smoothed to features at least this wide (cm). The rock
 # texture's fine grain rose as a fur of texel-sized spikes; at 3 cm it rises in rounded
@@ -122,6 +129,18 @@ GRASS_KINDS = {
     "sagebrush": dict(density=14.0, height_m=(0.45, 0.90), cull_m=(70.0, 100.0), wind_m=15.0, align=False),
 }
 MAX_DENSITY = 1000.0  # Unreal's limit, instances per 10 m x 10 m
+# Past their draw distance the grass and sagebrush leave the ground bare; the ground takes
+# on their colour there instead (veg_hlsl, WILD-24), fading in as they fade out. The colours
+# (linear) are what a stretch of each looks like from 50-100 m, over its own shade; the
+# weights say how much of the ground a full cover hides. Sagebrush is a lighter grey-green
+# than meadow grass, and both are lighter than a conifer canopy (build_distant's
+# CanopyColour), so from the peaks sage, meadow and forest read apart. The plants are not
+# shiny: where they cover half the ground or more its specular drops to "specular" (bare
+# ground keeps the default 0.5). At the low angles the ground is seen at past 100 m, any
+# specular over about 0.05 reflects the bright sky (Unreal fades the grazing reflection out
+# only below that) and turned the plains pale.
+VEG = {"grass_colour": (0.045, 0.065, 0.018), "sage_colour": (0.070, 0.075, 0.050),
+       "grass_weight": 0.6, "sage_weight": 0.9, "amount": 0.85, "specular": 0.0}
 
 mel = unreal.MaterialEditingLibrary
 assets = unreal.AssetToolsHelpers.get_asset_tools()
@@ -134,7 +153,38 @@ def log(msg):
 
 # --- textures --------------------------------------------------------------------------
 
+def import_data_class(path):
+    """The class of an asset's import data ("none" if it has none). A function, so no reference
+    to the loaded asset outlives the call."""
+    data = unreal.load_asset(path).get_editor_property("asset_import_data")
+    return data.get_class().get_name() if data else "none"
+
+
+def check_no_local_paths(path):
+    """Fail if the saved package holds an absolute path of this machine: /Game/Terrain is
+    committed and the repo is public."""
+    if not path.startswith(TERRAIN_DIR + "/"):
+        return  # Fab textures: git-ignored
+    with open(os.path.join(PROJECT, "Content", path[len("/Game/"):] + ".uasset"), "rb") as f:
+        data = f.read()
+    home = os.path.expanduser("~")
+    needles = [PROJECT.rstrip("/\\").encode("utf-8"), home.encode("utf-8"), home.encode("utf-16-le")]
+    if any(n and n in data for n in needles) or re.search(rb"(?i)users[/\\]", data) \
+            or re.search(rb"(?i)u\0s\0e\0r\0s\0[/\\]\0", data):
+        raise RuntimeError(f"{path} contains a local absolute path; it must not be committed")
+
+
 def import_texture(src, dest_dir, name, srgb, compression, mips=True, address=None, flip_green=False):
+    """Import a PNG with the classic TextureFactory, whose import data keeps only the source
+    path relative to the asset; an Interchange import (the editor default) stores node IDs
+    holding the absolute source path. A texture with Interchange import data is deleted
+    and imported afresh (the materials that use it are rebuilt after)."""
+    path = f"{dest_dir}/{name}"
+    if eal.does_asset_exist(path) and import_data_class(path) != "AssetImportData":
+        log(f"{path} has {import_data_class(path)} import data; deleting it to import afresh")
+        unreal.SystemLibrary.collect_garbage()
+        if not eal.delete_asset(path):
+            raise RuntimeError(f"could not delete {path}")
     task = unreal.AssetImportTask()
     task.set_editor_property("filename", src)
     task.set_editor_property("destination_path", dest_dir)
@@ -142,8 +192,12 @@ def import_texture(src, dest_dir, name, srgb, compression, mips=True, address=No
     task.set_editor_property("automated", True)
     task.set_editor_property("replace_existing", True)
     task.set_editor_property("save", False)
+    task.set_editor_property("factory", unreal.TextureFactory())
     assets.import_asset_tasks([task])
-    tex = unreal.load_asset(f"{dest_dir}/{name}")
+    imported = [str(p) for p in task.get_editor_property("imported_object_paths")]
+    if not any(p.split(".")[0] == path for p in imported):
+        raise RuntimeError(f"import of {src} did not happen (imported: {imported})")
+    tex = unreal.load_asset(path)
     if tex is None:
         raise RuntimeError(f"could not import {src}")
     tex.set_editor_property("srgb", srgb)
@@ -156,6 +210,7 @@ def import_texture(src, dest_dir, name, srgb, compression, mips=True, address=No
     if flip_green:
         tex.set_editor_property("flip_green_channel", True)
     eal.save_loaded_asset(tex)
+    check_no_local_paths(path)
     return tex
 
 
@@ -172,6 +227,7 @@ def import_ground_maps():
                                   unreal.TextureAddress.TA_CLAMP)
         out[key].set_editor_property("never_stream", True)
         eal.save_loaded_asset(out[key])
+        check_no_local_paths(f"{TERRAIN_DIR}/{name}")
     return out
 
 
@@ -207,7 +263,7 @@ def default_masks_texture():
     """A black linear texture of the project's own, the default of the ORM parameters (the
     engine has no linear black one)."""
     path = f"{TERRAIN_DIR}/T_TerrainDefault_Masks"
-    if eal.does_asset_exist(path):
+    if eal.does_asset_exist(path) and import_data_class(path) == "AssetImportData":
         return unreal.load_asset(path)
     src = os.path.join(SAVED_GROUND, "default_masks.png")
     if not os.path.isfile(src):
@@ -286,6 +342,28 @@ def build_grass_types(table):
 
 
 # --- material --------------------------------------------------------------------------
+
+def veg_hlsl(cover, fade=True):
+    """HLSL blending col toward the plants' colour (VEG) where they no longer draw: cover is
+    an expression for (grass, flowers, sage) density, 0..1, as the cover map gives it; w the
+    layer weights; without fade the plants are always too far to draw (the distant terrain)."""
+    g, s = GRASS_KINDS["grass"]["cull_m"], GRASS_KINDS["sagebrush"]["cull_m"]
+    fg = f"saturate((dist - {g[0]:.1f}) / {g[1] - g[0]:.1f})" if fade else "1.0"
+    fs = f"saturate((dist - {s[0]:.1f}) / {s[1] - s[0]:.1f})" if fade else "1.0"
+    gc, sc = VEG["grass_colour"], VEG["sage_colour"]
+    return f"""
+// Past the grass and sagebrush's draw distance the ground takes on their colour (WILD-24), so
+// the cover seen near the camera carries on to the horizon.
+float3 vegCover = {cover};
+float vegG = vegCover.x * {VEG["grass_weight"]:.3f} * {fg} * saturate(0.35 + mid);
+float vegS = vegCover.z * {VEG["sage_weight"]:.3f} * {fs};
+float vegA = saturate(vegG + vegS) * saturate(w.x + w.y) * {VEG["amount"]:.3f};
+float3 vegCol = (vegG * float3({gc[0]:.4f}, {gc[1]:.4f}, {gc[2]:.4f}) + vegS * float3({sc[0]:.4f}, {sc[1]:.4f}, {sc[2]:.4f}))
+    / max(vegG + vegS, 1e-4);
+col = lerp(col, vegCol * lerp(0.85, 1.15, macro), vegA);
+float vegSpec = lerp(0.5, {VEG["specular"]:.3f}, saturate(2.0 * vegA / {VEG["amount"]:.3f}));
+"""
+
 
 # Shared by both HLSL nodes: noise, and the rock and snow weights from slope, height and the
 # class map (so the grass thins exactly where the ground turns to rock or snow).
@@ -428,8 +506,11 @@ float2 dPy = dPy3.xy;
 float micro = f.fbm(P.xy / 1.7, 3);
 // SampleGrad, not Sample: the ray-tracing hit shaders have no implicit derivatives.
 float4 cls = Layers.SampleGrad(LayersSampler, guv, dPx * 100.0 / GroundSize, dPy * 100.0 / GroundSize);
-// Forest share of the cell (cover map alpha): needle-and-duff soil under the trees.
-float forest = Cover.SampleGrad(CoverSampler, guv, dPx * 100.0 / GroundSize, dPy * 100.0 / GroundSize).a;
+// Forest share of the cell (cover map alpha): needle-and-duff soil under the trees; and the
+// grass, wildflowers and sagebrush (rgb).
+float4 covS = Cover.SampleGrad(CoverSampler, guv, dPx * 100.0 / GroundSize, dPy * 100.0 / GroundSize);
+float forest = covS.a;
+float3 plants = covS.rgb;
 
 """ + WEIGHTS_HLSL + r"""
 // The colours before WILD-5: the fallback for any layer without textures.
@@ -632,11 +713,12 @@ float3 nrm = normalize(nw[0] * b.x + nw[1] * b.y + nw[2] * b.z + nw[3] * b.w);
 // Large-scale variation, so no repeat shows across a valley; damp ground by the river.
 col *= lerp(0.80, 1.15, macro) * lerp(0.90, 1.08, mid);
 col *= 1.0 - 0.3 * cls.a * (1.0 - b.z - b.w);
-
+""" + veg_hlsl("plants") + r"""
 col = lerp(oldCol, col, anyTex);
 float rough = lerp(oldRough, o.g, anyTex);
 AO = lerp(1.0, o.r, anyTex);
 NormalWS = normalize(lerp(Ng, nrm, anyTex));
+Spec = lerp(0.5, vegSpec, anyTex);
 return float4(col, rough);
 """
 
@@ -854,13 +936,15 @@ def build_material(ref_elev_m, ground_maps, grass_types):
         ground_inputs += [f"Tile{cap}", f"{cap}BC", f"{cap}NRM", f"{cap}ORM"]
     ground = custom_node(mat, "TetonGround", GROUND_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, ground_inputs,
                          [("NormalWS", unreal.CustomMaterialOutputType.CMOT_FLOAT3),
-                          ("AO", unreal.CustomMaterialOutputType.CMOT_FLOAT1)], -900, 0)
+                          ("AO", unreal.CustomMaterialOutputType.CMOT_FLOAT1),
+                          ("Spec", unreal.CustomMaterialOutputType.CMOT_FLOAT1)], -900, 0)
     for name in ground_inputs:
         mel.connect_material_expressions(sources[name], "", ground, name)
     mel.connect_material_property(mask(mat, ground, "", "rgb", -500, 0), "", unreal.MaterialProperty.MP_BASE_COLOR)
     mel.connect_material_property(mask(mat, ground, "", "a", -500, 150), "", unreal.MaterialProperty.MP_ROUGHNESS)
     mel.connect_material_property(ground, "NormalWS", unreal.MaterialProperty.MP_NORMAL)
     mel.connect_material_property(ground, "AO", unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    mel.connect_material_property(ground, "Spec", unreal.MaterialProperty.MP_SPECULAR)
 
     cover_inputs = ["WorldPos", "N", "RefElev", "GroundOriginX", "GroundOriginY", "GroundSize", "Layers", "Cover"]
     cover = custom_node(mat, "TetonGroundCover", COVER_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, cover_inputs,
@@ -958,12 +1042,15 @@ def assign(material):
     log(f"landscape material {material.get_name()} on {len(landscapes)} landscape(s), {len(proxies)} proxies")
     for ls in landscapes:
         enable_nanite(ls)
+        # Maps imported before WILD-8 stored the heightmap's absolute path (a home folder).
+        if not unreal.WildernessBuildLibrary.make_landscape_reimport_path_relative(ls):
+            raise RuntimeError(f"could not set the re-import path of {ls.get_actor_label()}")
 
 
 def enable_nanite(landscape):
     """Render the landscape through Nanite (the relief needs Nanite tessellation) and build
     its Nanite meshes now, from landscape LOD NANITE_LOD."""
-    built = unreal.WildernessBuildLibrary.set_landscape_nanite(landscape, True, NANITE_LOD)
+    built = unreal.WildernessBuildLibrary.set_landscape_nanite(landscape, True, NANITE_LOD, NANITE_SKIRT_DEPTH)
     if built <= 0:
         raise RuntimeError(f"Nanite build failed or incomplete for {landscape.get_actor_label()} (see the log)")
     log(f"Nanite on {landscape.get_actor_label()} (LOD {NANITE_LOD}): {built} proxies built")

@@ -13,7 +13,8 @@
   "cell_m": 90.0,
   "attribute_table": "https://landfire.gov/sites/default/files/CSV/LF2025/LF2025_EVT.csv",
   "classes_by": "prepare_vegetation.CLASS_RULES and fill_from_neighbours (developed cells)",
-  "developed_cells_filled": 85851
+  "developed_cells_filled": 85851,
+  "fill_window_cells": 3
  },
  "classes": [
   {
@@ -113,13 +114,13 @@
   "cell_m": 100.0,
   "frame": "sample (row, col) at x = (col - (n - 1) / 2) * cell_m east, y = (row - (n - 1) / 2) * cell_m south of the map centre (prepare_terrain's projection, as the distant height grids)",
   "class_percent": {
-   "lodgepole_pine": 12.771,
+   "lodgepole_pine": 12.775,
    "spruce_fir": 26.055,
-   "aspen": 3.451,
-   "sagebrush": 23.146,
-   "meadow": 17.023,
+   "aspen": 3.459,
+   "sagebrush": 23.165,
+   "meadow": 16.99,
    "willow_wetland": 7.23,
-   "bare_rock": 7.631,
+   "bare_rock": 7.632,
    "snow": 0.147,
    "water": 2.546
   }
@@ -140,15 +141,15 @@
   "noise_m": 30.0,
   "seed": 24,
   "outside_class_percent": {
-   "lodgepole_pine": 9.584,
-   "spruce_fir": 13.751,
-   "aspen": 2.104,
-   "sagebrush": 18.541,
-   "meadow": 14.488,
-   "willow_wetland": 9.547,
+   "lodgepole_pine": 9.607,
+   "spruce_fir": 13.735,
+   "aspen": 2.118,
+   "sagebrush": 18.539,
+   "meadow": 14.496,
+   "willow_wetland": 9.521,
    "bare_rock": 23.531,
    "snow": 0.541,
-   "water": 7.912
+   "water": 7.911
   }
  },
  "checks": {

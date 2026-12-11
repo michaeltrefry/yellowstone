@@ -338,7 +338,12 @@ class Build(unittest.TestCase):
         forest = col[far & np.isin(cls, [1, 2]), 4].mean()
         open_ground = col[far & np.isin(cls, [4, 5]), 4].mean()
         self.assertGreater(forest, open_ground + 0.3)
-        elev = pos[:, 2] + dm.curvature_drop_m(x, y, self.playable.half) + self.playable.ref
+        # The plants: sagebrush flats carry sage, meadows grass, forests little of either.
+        sage, meadow, trees = (col[far & np.isin(cls, k)][:, 5:7].mean(0) for k in ([4], [5], [1, 2]))
+        self.assertGreater(sage[1], meadow[1] + 0.2)
+        self.assertGreater(meadow[0], trees[0] + 0.2)
+        self.assertGreater(sage[1], trees[1] + 0.3)
+        elev =pos[:, 2] + dm.curvature_drop_m(x, y, self.playable.half) + self.playable.ref
         # The playable map's snowline is 3050 m, up to 225 m lower in places, blended over 140 m.
         low = far & (elev < 2700.0) & (cls != 8)
         self.assertLess(float(col[low, 3].max()), 0.02, "no snow below the snowline unless the land cover says so")
@@ -373,7 +378,10 @@ class Build(unittest.TestCase):
             self.assertEqual((len(vert), len(tris)), (nv, nt))
             np.testing.assert_allclose(vert["p"], self.mesh["pos"], rtol=1e-6, atol=0.01)
             np.testing.assert_array_equal(tris, self.mesh["tris"])
-            np.testing.assert_allclose(vert["g"][:, :5] / 255, self.mesh["col"], atol=0.5 / 255 + 1e-9)
+            tol = 0.5 / 255 + 1e-9
+            np.testing.assert_allclose(vert["g"][:, :5] / 255, self.mesh["col"][:, :5], atol=tol)
+            np.testing.assert_allclose(vert["g"][:, 5] / 255, self.mesh["water"], atol=tol)
+            np.testing.assert_allclose(vert["g"][:, 6:8] / 255, self.mesh["col"][:, 5:7], atol=tol)
             self.assertEqual(path.stat().st_size, 12 + nv * 32 + nt * 12)
 
 

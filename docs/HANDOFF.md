@@ -790,7 +790,7 @@ evaluates them in numpy on the playable map's 10 m class cells instead, then:
   own snowline (3050 m, up to 225 m lower in places). The rim's own values blend in over
   `COVER_FADE_M` (200 m). The 90 m classes agree with the playable map's 10 m classes at
   82% of its cells;
-- the editor puts the weights in UV channels 1–3 (vertex colours are stored as sRGB
+- the editor puts the weights in UV channels 1–3 (and the plant cover in 0) (vertex colours are stored as sRGB
   bytes and would come back wrong), and the material mixes the terrain material's plain
   colours by them, with a dark canopy over about the forest share of the ground (past the
   band of real trees beyond the edge, see below) and dark water over lakes;
@@ -872,6 +872,30 @@ The textured band first ran its noise on every distant pixel and cost the summit
 −0.65 and +0.07 ms (measured before that early return). The skirts and the textured band are in both columns (the band only
 shows with the distant terrain on).
 
+**Land cover from afar (WILD-24 fix round).**
+
+- Past the grass and sagebrush's draw distance (35–50 m and 70–100 m) the ground takes on
+  their colour (`build_ground.VEG`, `veg_hlsl`): grass a darker green, sagebrush a lighter
+  grey-green, weighted by the cover map. Both the terrain material and the distant
+  material use it. The distant mesh carries the grass and sage cover in UV channel 0
+  (`distant_mesh.CHANNELS`, 8 bytes a vertex). Nanite keeps only UV channels 0–3: a
+  fifth channel reads as 0.
+- Where plants cover half the ground or more, its specular drops to 0, and under trees the
+  distant material's drops to `GroundSpecular` (0.1). At the low angles the ground is seen
+  at past 100 m, Unreal keeps a grazing reflection for any specular over about 0.05. The
+  distant mesh is out of Lumen's scene, so it reflects the bright sky. That sheen, more
+  than the bare soil's colour, made the pale band past the plants, and made the forest
+  floor past the wall pale grey-lavender. Evidence: `ShowFlag.Specular 0` turned both
+  olive and brown, while the base colour was already the same across the seam.
+- The canopy covers forest-class ground (forest share 0.7–0.95) in full, aspen by half,
+  and sagebrush and meadow (under 0.25) only in scattered stands. Rocky forest slopes keep
+  it; only snow hides it.
+- Haze: height fog density 0.0015 → 0.0003 (`build_distant.FOG_DENSITY`, set by
+  `set_fog` and `build_tetons.build_sky`). Aerial perspective distance scale 1.0 → 0.25
+  (`AERIAL_PERSPECTIVE_SCALE`); at 1.0 the aerial perspective did most of the haze.
+  Halving the sky atmosphere's Rayleigh and Mie scattering for the map's 2000 m datum
+  barely changed the summit view, so they stay at their defaults.
+
 **Past the edge (WILD-24).** The plants carry on past the wall:
 
 - `teton_distant_landcover_band.png`: 10 m classes over the map and 2.54 km around it.
@@ -890,7 +914,13 @@ shows with the distant terrain on).
   and spruces, 37,000 aspens, 14,600 rocks), standing at their recorded height, with no
   colliders and only the groups that can be seen from inside (near meshes within 55 m of
   the edge, billboard bands and cards within their end distance). They stream and get HLODs
-  like the rest.
+  like the rest. Past the edge the slopes come from the 100 m mesh, which has 2–4 times
+  fewer cells over 45° than the 10 m map, so rock density dropped at the edge (scree from
+  1804 to 1045 per km² on the west edge). For the first 150 m the band takes the edge
+  column's slopes and cliff zones, blending into the mesh's over the next 100 m
+  (`SLOPE_CARRY_M`, `SLOPE_FADE_M`): scree is now 1551 per km² there (north 1633 inside, 1521
+  outside; south 847, 500). Band elevations include the Earth-curvature drop, as the edge
+  cover does.
 - Grass, wildflowers and sagebrush: the landscape grass types grow only on the landscape,
   and a static copy of them over the band would be millions of instances. Instead
   `UWildernessEdgeCover` (a game-world subsystem) grows the same varieties (mesh, density,
@@ -901,16 +931,22 @@ shows with the distant terrain on).
   band's classes). It makes 50 m tiles when the camera comes within 100 m of them (at most
   two a frame) and drops them past 120 m; anywhere else it does nothing. Placement is a
   jittered grid fixed in the world, so a tile made again grows the same plants.
-  `wild.EdgeCover 0` turns it off for A/B runs.
+  `wild.EdgeCover 0` turns it off for A/B runs. Like the landscape grass it follows
+  `grass.DensityScale` (for grass types with density scaling on) and
+  `grass.CullDistanceScale`, and remakes its tiles when either changes. Its root component
+  is Static, like the grass components on it.
+
+GPU time of WILD-24 (fix round included) against the map before it (80caede), median ms
+over 1200 frames, interleaved, three rounds:
+
+| View | Before | After | After − before, per round (median) |
+|---|---|---|---|
+| sagebrush_flats | 12.95, 12.75, 12.69 | 13.14, 13.04, 12.89 | +0.19, +0.29, +0.20 (+0.20) |
+| summit, looking west | 11.63, 11.59, 11.51 | 11.75, 11.34, 11.36 | +0.12, −0.25, −0.15 (−0.15) |
+| 250 m inside the east edge | 12.49, 12.16, 12.28 | 12.60, 12.55, 12.46 | +0.11, +0.39, +0.18 (+0.18) |
 
 **Known limits.**
 
-- From the peaks the far land is pale: the height fog washes out the ground 5–40 km away,
-  the playable map's own valleys as much at the same distance. With `ShowFlag.Fog 0` the
-  land cover shows (forest dark in the valleys, the high meadows and rock above them,
-  photos `Saved/WILD24/*_summit_*_fog0.png`). Making it show through the fog means changing
-  the fog for the whole map (density 0.0015, height falloff 0.05 in `build_tetons.build_sky`),
-  a decision for the whole look, not taken in WILD-24.
 - Past the edge the classes come from 90 m cells: stands are rounder and coarser than the
   playable map's 10 m ones.
 - Small dark cloud specks sit on the far horizon from the peaks: distant cloud bases

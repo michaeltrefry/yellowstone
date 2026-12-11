@@ -93,6 +93,13 @@ def load_source(raw_dir: Path = RAW_DIR):
     return classes, x0, y0, sx, req, lut, filled
 
 
+def fill_window_cells():
+    """prepare_vegetation's fill window (FILL_WINDOW cells of 30 m) in this clip's cells: the
+    odd count nearest the same width, at least 3 (the smallest square around a cell)."""
+    width_m = pv.FILL_WINDOW * pv.SRC_CELL_M
+    return max(3, 2 * int(round((width_m / SRC_CELL_M - 1) / 2)) + 1)
+
+
 def classify(evt, table):
     """Class id per cell by prepare_vegetation's rules, developed cells filled from the land
     around them. Returns (classes uint8, {code: (class, rule, proxy)}, filled cell count)."""
@@ -103,7 +110,7 @@ def classify(evt, table):
     for code in codes:
         cls = lut[int(code)][0]
         code_to_class[int(code) - lo] = pv.FILL_ID if cls == pv.FILL else pv.CLASS_ID[cls]
-    classes, filled = pv.fill_from_neighbours(code_to_class[evt.astype(np.int64) - lo])
+    classes, filled = pv.fill_from_neighbours(code_to_class[evt.astype(np.int64) - lo], fill_window_cells())
     if (classes == 0).any():
         raise RuntimeError(f"{int((classes == 0).sum())} cells of the 90 m clip have no data")
     return classes, lut, filled
@@ -294,7 +301,7 @@ def main(gen: Path = GEN, raw_dir: Path = RAW_DIR):
             "crs": "EPSG:5070 NAD83 / Conus Albers", "box_5070": req["box_5070"], "cell_m": SRC_CELL_M,
             "attribute_table": pv.TABLE_URL,
             "classes_by": "prepare_vegetation.CLASS_RULES and fill_from_neighbours (developed cells)",
-            "developed_cells_filled": int(filled),
+            "developed_cells_filled": int(filled), "fill_window_cells": fill_window_cells(),
         },
         "classes": [{"id": cid, "name": name, "colour": list(col)} for cid, name, col in pv.CLASSES],
         "ring": {

@@ -37,6 +37,13 @@ float Hash01(int64 I, int64 J, uint32 Variety, uint32 Channel)
 	H ^= H >> 16;
 	return float(H >> 8) / float(1 << 24);
 }
+
+/** A float console variable's value, or 1 if it does not exist. */
+float ConsoleScale(const TCHAR* Name)
+{
+	const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name);
+	return Var ? Var->GetFloat() : 1.f;
+}
 }
 
 bool UWildernessEdgeCoverData::Sample(float X, float Y, float& OutZ, FVector3f& OutNormal, float OutCover[3]) const
@@ -120,11 +127,11 @@ void UWildernessEdgeCover::OnWorldBeginPlay(UWorld& InWorld)
 			if (Variety.GrassMesh && Variety.GetDensity() > 0.f)
 			{
 				Varieties.Add({Kind, Varieties.Num(), &Variety});
-				ReachCm = FMath::Max(ReachCm, float(Variety.GetEndCullDistance()));
+				BaseReachCm = FMath::Max(BaseReachCm, float(Variety.GetEndCullDistance()));
 			}
 		}
 	}
-	if (Varieties.IsEmpty() || ReachCm <= 0.f)
+	if (Varieties.IsEmpty() || BaseReachCm <= 0.f)
 	{
 		UE_LOG(LogWildernessEdgeCover, Display, TEXT("Wilderness edge cover: off (no grass varieties)"));
 		Data = nullptr;
@@ -133,18 +140,40 @@ void UWildernessEdgeCover::OnWorldBeginPlay(UWorld& InWorld)
 	FActorSpawnParameters Params;
 	Params.ObjectFlags |= RF_Transient;
 	Owner = InWorld.SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
-	Owner->SetRootComponent(NewObject<USceneComponent>(Owner, TEXT("Root")));
-	Owner->GetRootComponent()->RegisterComponent();
+	// Static, like the grass components attached to it.
+	USceneComponent* Root = NewObject<USceneComponent>(Owner, TEXT("Root"));
+	Root->SetMobility(EComponentMobility::Static);
+	Owner->SetRootComponent(Root);
+	Root->RegisterComponent();
 	bEnabled = CVarEdgeCover.GetValueOnGameThread() != 0;
+	UpdateScales();
 	UE_LOG(LogWildernessEdgeCover, Display, TEXT("Wilderness edge cover: %d varieties, reach %.0f m, %s"),
 		Varieties.Num(), ReachCm / 100.f, bEnabled ? TEXT("on") : TEXT("off"));
 }
 
-void UWildernessEdgeCover::PlaceVariety(const UWildernessEdgeCoverData& Data, const FGrassVariety& Settings,
-	int32 Kind, int32 VarietyIndex, const FBox2f& Tile, TArray<FTransform>& Out)
+bool UWildernessEdgeCover::UpdateScales()
 {
-	// A jittered grid fixed in the world, one point per 1 / density (density: per 10 m x 10 m).
-	const float Spacing = 1000.f / FMath::Sqrt(FMath::Max(Settings.GetDensity(), 0.01f));
+	// The landscape's grass follows these two scalability settings; so does the grass past the edge.
+	const float Density = FMath::Max(ConsoleScale(TEXT("grass.DensityScale")), 0.f);
+	const float Cull = FMath::Max(ConsoleScale(TEXT("grass.CullDistanceScale")), 0.f);
+	const bool bChanged = Density != DensityScale || Cull != CullScale;
+	DensityScale = Density;
+	CullScale = Cull;
+	ReachCm = BaseReachCm * CullScale;
+	return bChanged;
+}
+
+void UWildernessEdgeCover::PlaceVariety(const UWildernessEdgeCoverData& Data, const FGrassVariety& Settings,
+	int32 Kind, int32 VarietyIndex, const FBox2f& Tile, float DensityScale, TArray<FTransform>& Out)
+{
+	// A jittered grid fixed in the world, one point per 1 / density (density: per 10 m x 10 m,
+	// times DensityScale).
+	const float Density = Settings.GetDensity() * DensityScale;
+	if (Density <= 0.f)
+	{
+		return;
+	}
+	const float Spacing = 1000.f / FMath::Sqrt(FMath::Max(Density, 0.01f));
 	const float Jitter = Settings.bUseGrid ? Settings.PlacementJitter : 1.f;
 	const int64 I0 = FMath::FloorToInt64(Tile.Min.X / Spacing), I1 = FMath::CeilToInt64(Tile.Max.X / Spacing);
 	const int64 J0 = FMath::FloorToInt64(Tile.Min.Y / Spacing), J1 = FMath::CeilToInt64(Tile.Max.Y / Spacing);
@@ -193,7 +222,10 @@ void UWildernessEdgeCover::MakeTile(const FIntPoint& Key)
 	{
 		const FGrassVariety& G = *V.Settings;
 		Transforms.Reset();
-		PlaceVariety(*Data, G, V.Kind, V.Index, Tile, Transforms);
+		// grass.DensityScale, where the grass type allows it, as on the landscape.
+		const ULandscapeGrassType* Type = GrassTypes.IsValidIndex(V.Kind) ? GrassTypes[V.Kind].Get() : nullptr;
+		const float Scale = Type && Type->bEnableDensityScaling ? DensityScale : 1.f;
+		PlaceVariety(*Data, G, V.Kind, V.Index, Tile, Scale, Transforms);
 		if (Transforms.IsEmpty())
 		{
 			continue;
@@ -210,7 +242,7 @@ void UWildernessEdgeCover::MakeTile(const FIntPoint& Key)
 		C->SetMobility(EComponentMobility::Static);
 		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		C->SetCanEverAffectNavigation(false);
-		C->SetCullDistances(G.GetStartCullDistance(), G.GetEndCullDistance());
+		C->SetCullDistances(int32(G.GetStartCullDistance() * CullScale), int32(G.GetEndCullDistance() * CullScale));
 		C->SetCastShadow(G.bCastDynamicShadow || G.bCastContactShadow);
 		C->bCastDynamicShadow = G.bCastDynamicShadow;
 		C->bCastContactShadow = G.bCastContactShadow;
@@ -262,6 +294,12 @@ void UWildernessEdgeCover::Tick(float DeltaTime)
 	if (bWant != bEnabled)
 	{
 		SetEnabled(bWant);
+	}
+	// A scalability change: drop every tile; they grow again at the new density and distances.
+	if (UpdateScales() && bEnabled)
+	{
+		SetEnabled(false);
+		SetEnabled(true);
 	}
 	UWorld* World = GetWorld();
 	APlayerCameraManager* Camera = World ? UGameplayStatics::GetPlayerCameraManager(World, 0) : nullptr;

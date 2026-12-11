@@ -121,7 +121,8 @@ COVER_FADE_M = 200.0
 CLASS_CELL_M = 10.0
 # The rim's class values are smoothed along the edge over this (m).
 RIM_SMOOTH_M = 20.0
-CHANNELS = ("grass", "dirt", "rock", "snow", "forest")
+# The layer weights, the forest share, and how much grass and sagebrush grow (the cover map).
+CHANNELS = ("grass", "dirt", "rock", "snow", "forest", "grass_cover", "sage_cover")
 MAGIC = b"WDM2"
 
 
@@ -323,10 +324,11 @@ class Ground:
         x, y = np.meshgrid(coord, coord)
         cls = layers_tex[:cells, :cells].astype(np.float64) / 255.0
         forest = cover_tex[:cells, :cells, 3].astype(np.float64) / 255.0
+        plants = cover_tex[:cells, :cells][..., [0, 2]].astype(np.float64) / 255.0
         self.half = playable.half
         self.cells = cells
         self.z = z
-        self.values = np.concatenate([layer_weights(z, flatness, cls, x, y), forest[..., None]], axis=-1)
+        self.values = np.concatenate([layer_weights(z, flatness, cls, x, y), forest[..., None], plants], axis=-1)
         k = int(round(100.0 / CLASS_CELL_M))
         shore = _blocks(cls[..., 3], k)
         bx, by = _blocks(x, k), _blocks(y, k)
@@ -926,16 +928,18 @@ VERTEX = np.dtype([("p", "<f4", 3), ("n", "<f4", 3), ("g", "u1", 8)])
 
 def write(mesh, path: Path = OUT_BIN):
     """WDM2 file, little-endian: magic, vertex count, triangle count; then per vertex
-    position (3 x float32, cm), normal (3 x float32), 8 bytes: CHANNELS (grass, dirt, rock,
-    snow weights, forest share), lake share, 2 unused (0..255); then triangles (3 x uint32,
-    Unreal's winding). UWildernessBuildLibrary::BuildDistantTerrainMesh reads it."""
+    position (3 x float32, cm), normal (3 x float32), 8 bytes (0..255): the first five
+    CHANNELS (grass, dirt, rock, snow weights, forest share), lake share, grass cover, sage
+    cover; then triangles (3 x uint32, Unreal's winding).
+    UWildernessBuildLibrary::BuildDistantTerrainMesh reads it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     nv, nt = len(mesh["pos"]), len(mesh["tris"])
     vert = np.zeros(nv, dtype=VERTEX)
     vert["p"] = mesh["pos"]
     vert["n"] = mesh["nrm"]
-    vert["g"][:, :len(CHANNELS)] = np.rint(mesh["col"] * 255)
-    vert["g"][:, len(CHANNELS)] = np.rint(mesh["water"] * 255)
+    vert["g"][:, :5] = np.rint(mesh["col"][:, :5] * 255)
+    vert["g"][:, 5] = np.rint(mesh["water"] * 255)
+    vert["g"][:, 6:8] = np.rint(mesh["col"][:, 5:7] * 255)
     with open(path, "wb") as fh:
         fh.write(MAGIC + struct.pack("<II", nv, nt))
         fh.write(vert.tobytes())

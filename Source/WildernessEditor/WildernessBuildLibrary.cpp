@@ -815,9 +815,10 @@ UStaticMesh* UWildernessBuildLibrary::BuildDistantTerrainMesh(const FString& Mes
 		Tangents[Instance] = (FVector3f::UnitX() - Normal * Normal.X).GetSafeNormal(UE_SMALL_NUMBER, FVector3f::UnitY());
 		BinormalSigns[Instance] = 1.f;
 		// What the ground is made of goes in UV channels, not vertex colours: those are stored as sRGB
-		// bytes, which the material would read back unconverted. UV 0: 1 unit per km of world, for any
-		// texture; UV 1: lake share, forest share; UV 2: grass, dirt; UV 3: rock, snow.
-		UVs.Set(Instance, 0, FVector2f(P[0] / 100000.f, P[1] / 100000.f));
+		// bytes, which the material would read back unconverted. Nanite keeps only 4 UV channels.
+		// UV 0: grass and sagebrush cover (WILD-24); UV 1: lake share, forest share; UV 2: grass, dirt;
+		// UV 3: rock, snow.
+		UVs.Set(Instance, 0, FVector2f(G[6] / 255.f, G[7] / 255.f));
 		UVs.Set(Instance, 1, FVector2f(G[5] / 255.f, G[4] / 255.f));
 		UVs.Set(Instance, 2, FVector2f(G[0] / 255.f, G[1] / 255.f));
 		UVs.Set(Instance, 3, FVector2f(G[2] / 255.f, G[3] / 255.f));

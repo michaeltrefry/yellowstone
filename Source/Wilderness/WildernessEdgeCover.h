@@ -70,7 +70,8 @@ public:
  * Grass, wildflowers and sagebrush past the playable map's edge (WILD-24), in game worlds. The
  * landscape's grass types grow only on the landscape; past its edge the ground is the distant
  * terrain mesh. Near the edge this subsystem grows the same varieties (meshes, densities, scales,
- * cull distances, shadows) on that mesh from UWildernessEdgeCoverData, in TileCm square tiles
+ * cull distances, shadows, scaled by grass.DensityScale and grass.CullDistanceScale like the
+ * landscape's) on that mesh from UWildernessEdgeCoverData, in TileCm square tiles
  * made when the camera comes within reach of them (the largest end cull distance) and dropped
  * when it leaves; far from the edge it does nothing. Placement is a jittered grid fixed in the
  * world, so a tile made again grows the same plants.
@@ -106,11 +107,13 @@ public:
 		const FGrassVariety* Settings = nullptr;
 	};
 
-	/** Placement of one variety over one tile: world transforms of the plants. Exposed for tests. */
-	static void PlaceVariety(const UWildernessEdgeCoverData& Data, const FGrassVariety& Settings, int32 Kind,
-		int32 VarietyIndex, const FBox2f& Tile, TArray<FTransform>& Out);
-
 private:
+	/** Placement of one variety over one tile: world transforms of the plants. */
+	static void PlaceVariety(const UWildernessEdgeCoverData& Data, const FGrassVariety& Settings, int32 Kind,
+		int32 VarietyIndex, const FBox2f& Tile, float DensityScale, TArray<FTransform>& Out);
+
+	/** Reads grass.DensityScale and grass.CullDistanceScale; true if either changed. */
+	bool UpdateScales();
 	void SetEnabled(bool bOn);
 	void MakeTile(const FIntPoint& Key);
 	void DropTile(const FIntPoint& Key);
@@ -127,7 +130,13 @@ private:
 	TArray<FVariety> Varieties;
 	TMap<FIntPoint, TArray<TObjectPtr<UHierarchicalInstancedStaticMeshComponent>>> Tiles;
 
-	/** The largest end cull distance of any variety (cm): tiles within it of the camera exist. */
+	/** The largest end cull distance of any variety (cm), and that times grass.CullDistanceScale:
+	 *  tiles within it of the camera exist. */
+	float BaseReachCm = 0.f;
 	float ReachCm = 0.f;
+
+	/** The grass.DensityScale and grass.CullDistanceScale the tiles were made with. */
+	float DensityScale = 1.f;
+	float CullScale = 1.f;
 	bool bEnabled = false;
 };

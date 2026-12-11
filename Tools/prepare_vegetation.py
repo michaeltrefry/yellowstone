@@ -326,12 +326,13 @@ def classify_codes(table, codes):
     return lut
 
 
-def fill_from_neighbours(cls):
-    """Give every FILL_ID cell the most common land class in the FILL_WINDOW square around
-    it (ties: the lower class id), repeating until none is left. Returns the cell count."""
+def fill_from_neighbours(cls, window=FILL_WINDOW):
+    """Give every FILL_ID cell the most common land class in the window x window cell square
+    around it (ties: the lower class id), repeating until none is left. Returns the cell
+    count."""
     cls = cls.copy()
     candidates = [cid for cid, name, _ in CLASSES if name not in FILL_NEVER]
-    r = FILL_WINDOW // 2
+    r = window // 2
     todo = cls == FILL_ID
     total = int(todo.sum())
     while todo.any():
@@ -340,7 +341,7 @@ def fill_from_neighbours(cls):
         for cid in candidates:
             ii = np.pad(cls == cid, r).astype(np.int32).cumsum(0).cumsum(1)
             ii = np.pad(ii, ((1, 0), (1, 0)))
-            w = FILL_WINDOW
+            w = window
             count = ii[w:, w:] - ii[:-w, w:] - ii[w:, :-w] + ii[:-w, :-w]
             better = count > best
             best[better] = count[better]

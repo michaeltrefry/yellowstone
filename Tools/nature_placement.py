@@ -105,6 +105,8 @@ class Inputs:
         self.cell_cm = float(cell_cm)
         self.origin_cm = tuple(origin_cm)
         self.size_cm = self.cells * self.cell_cm
+        # Cells near cliffs (cliff_zone), if given; place() works it out otherwise.
+        self.zone = None
         self._terrain_fields()
 
     @classmethod
@@ -371,7 +373,7 @@ def place(inputs: Inputs, seed=SEED, density=1.0):
     def cliff_rock(x, y, r, c):
         return (cls[r, c] == ids["bare_rock"]) * (slope[r, c] > 30.0)
 
-    zone = cliff_zone(inputs)
+    zone = cliff_zone(inputs) if inputs.zone is None else inputs.zone
 
     def scree(x, y, r, c):
         s = slope[r, c]
@@ -406,6 +408,10 @@ BAND_REACH_M = {"aspen_young": 400.0, "boulders": 300.0, "scree": 120.0, "cliff_
 SAPLING_REACH_M = 35.0
 # Nothing where the distant height data has more than this share of lake.
 BAND_WATER_MAX = 0.1
+# Past the edge the slope is the edge cell's out to SLOPE_CARRY_M (past the scree's reach),
+# then gives way to the distant mesh's over SLOPE_FADE_M.
+SLOPE_CARRY_M = 150.0
+SLOPE_FADE_M = 100.0
 
 
 def band_inputs(surface, gen: Path = GEN, inner: Inputs | None = None):
@@ -420,13 +426,28 @@ def band_inputs(surface, gen: Path = GEN, inner: Inputs | None = None):
     pad = (n - inner.cells) // 2
     if pad * 2 + inner.cells != n or abs(origin * 100.0 + pad * inner.cell_cm - inner.origin_cm[0]) > 1.0:
         raise ValueError("the land cover band is not the playable class grid extended evenly")
+    import distant_mesh
     c = origin + (np.arange(n) + 0.5) * cell
     x, y = np.meshgrid(c, c)
-    elev = surface.z_m(x, y) + terrain["ref_elev_m"]
+    half = inner.size_cm / 200.0
+    # The true elevation: the mesh sits lower by the Earth's curvature outside the square.
+    elev = surface.z_m(x, y) + terrain["ref_elev_m"] + distant_mesh.curvature_drop_m(x, y, half)
     elev[pad:pad + inner.cells, pad:pad + inner.cells] = inner.elev_m
     if np.isnan(elev).any():
         raise ValueError(f"{int(np.isnan(elev).sum())} band cells are off the distant mesh")
-    return Inputs(band, elev, [], inner.class_ids, cell * 100.0, (origin * 100.0, origin * 100.0))
+    out = Inputs(band, elev, [], inner.class_ids, cell * 100.0, (origin * 100.0, origin * 100.0))
+    # The mesh's 100 m triangles are smoother than the 10 m heights, so few cells past the edge
+    # are steep enough for cliffs and scree. The edge cells' slopes carry outward instead, out
+    # to SLOPE_CARRY_M, then give way to the mesh's over SLOPE_FADE_M.
+    idx = np.clip(np.arange(n) - pad, 0, inner.cells - 1)
+    carried = inner.slope_deg[idx[:, None], idx[None, :]]
+    d = np.maximum(np.abs(x), np.abs(y)) - half
+    w = np.clip((SLOPE_CARRY_M + SLOPE_FADE_M - d) / SLOPE_FADE_M, 0.0, 1.0)
+    out.slope_deg = np.where(d > 0.0, w * carried + (1.0 - w) * out.slope_deg, out.slope_deg)
+    # Likewise which cells are near cliffs (the scree's ground), out to SLOPE_CARRY_M.
+    zone = cliff_zone(inner)[idx[:, None], idx[None, :]]
+    out.zone = np.where((d > 0.0) & (d <= SLOPE_CARRY_M), zone, cliff_zone(out))
+    return out
 
 
 def place_band(surface, half_m, water=None, gen: Path = GEN, inputs: Inputs | None = None, density=1.0):

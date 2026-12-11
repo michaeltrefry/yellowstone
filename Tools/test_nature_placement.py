@@ -263,6 +263,19 @@ class RealInputs(unittest.TestCase):
         cls.inputs = npl.Inputs.load()
         cls.meta = json.loads((npl.GEN / "teton_terrain.json").read_text(encoding="utf-8"))
 
+    def test_band_carries_the_edge_slopes_and_cliffs_outward(self):
+        # Past the edge the slopes and the cliff zone (the scree's ground) are the edge cells',
+        # not the smoother distant mesh's, so the rocks' density carries on across the edge.
+        half = self.inputs.size_cm / 200.0
+        band = npl.band_inputs(_Plane(half), inner=self.inputs)
+        pad = (band.cells - self.inputs.cells) // 2
+        k = int(npl.SLOPE_CARRY_M / (band.cell_cm / 100.0))
+        rows = slice(pad, pad + self.inputs.cells)
+        edge = self.inputs.slope_deg[:, :1]
+        np.testing.assert_allclose(band.slope_deg[rows, pad - k:pad], np.repeat(edge, k, axis=1))
+        zone = npl.cliff_zone(self.inputs)[:, :1]
+        np.testing.assert_array_equal(band.zone[rows, pad - k:pad], np.repeat(zone, k, axis=1))
+
     def test_landmark_heights(self):
         for name, lm in self.meta["landmarks"].items():
             r, c = self.inputs.cell_index(lm["x_cm"], lm["y_cm"])

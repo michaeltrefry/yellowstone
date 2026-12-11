@@ -398,8 +398,16 @@ bool FWildernessMapInputGuard::OnPress(const FKey& Key, bool bRepeat)
 		}
 		return false; // the map handles it
 	}
-	const bool bHeld = Blocked.Contains(Key);
-	if (!bHeld && !(Key == CloseKey && FPlatformTime::Seconds() < RepressUntil))
+	const bool bRepress = Key == CloseKey && FPlatformTime::Seconds() < RepressUntil;
+	bool bHeld = Blocked.Contains(Key);
+	if (bHeld && !bRepeat && !bRepress)
+	{
+		// A held key sends only repeats: a fresh press means its release went elsewhere
+		// (the app lost focus while it was down), so it is not held any more.
+		Blocked.Remove(Key);
+		bHeld = false;
+	}
+	if (!bHeld && !bRepress)
 	{
 		return false;
 	}

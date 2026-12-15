@@ -70,7 +70,12 @@ input assets.
   - `[` `]` step the aperture through f/1.4–22;
   - F toggles autofocus (a line trace with eased focus).
 - Shutter: left click or Enter. Photos are PNGs saved to `~/Pictures/Wilderness`
-  (on Windows, `%USERPROFILE%\Pictures\Wilderness`).
+  (on Windows, `%USERPROFILE%\Pictures\Wilderness`). The click that captures the mouse
+  (the first click in Play-in-editor, or after switching back to the game window) only
+  captures it: `DefaultViewportMouseCaptureMode=CapturePermanently` in `Config/DefaultInput.ini`.
+- Play-in-editor: **Esc** stops play and leaves the editor's camera where the player stood,
+  so the view still looks like the game but flies with no gravity and turns only while the
+  right mouse button is held. **Shift+F1** frees the mouse without stopping play.
 - Map (**M**, or the gamepad's View / Back button): a full-screen map that pauses the game;
   choose a point to go there, behind a short fade to black (see *In-game map*).
 - Safety nets:
